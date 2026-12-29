@@ -138,6 +138,10 @@
   #legend { position:absolute; right:14px; bottom:34px; display:none; background:rgba(255,255,255,.92); border:1px solid #c9c9c2; border-radius:6px;
             padding:6px 8px; font:11px ui-monospace,Menlo,monospace; }
   #legend .bar { width:180px; height:10px; border-radius:3px; margin:3px 0; }
+  #fpop { position:fixed; z-index:19; display:none; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.15); padding:8px 10px; font-size:12px; min-width:150px; }
+  #fpop .hd { display:flex; align-items:center; gap:6px; margin-bottom:6px; } #fpop .hd b { color:#d6336c; } #fpop .hd small { color:var(--muted); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px; }
+  #fpop label { display:flex; align-items:center; gap:6px; margin:3px 0; font-family:ui-monospace,Menlo,monospace; }
+  #fpop input { width:80px; } #fpop .mag { color:var(--muted); margin:4px 0 6px; font-family:ui-monospace,Menlo,monospace; }
   #ctx { position:fixed; z-index:20; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.15); padding:4px 0; min-width:190px; display:none; }
   #ctx div { padding:6px 14px; cursor:pointer; white-space:nowrap; } #ctx div:hover { background:#f0f0ec; }
   #ctx .head { color:var(--muted); font-size:11px; cursor:default; border-bottom:1px solid var(--line); margin-bottom:3px; max-width:280px; overflow:hidden; text-overflow:ellipsis; }
@@ -153,7 +157,7 @@
 </script>
 </head>
 <body>
-<div id="ctx"></div><div id="toast"></div>
+<div id="ctx"></div><div id="fpop"></div><div id="toast"></div>
 <div id="app">
   <aside class="left">
     <h2>Designs <button id="reload" title="Rescan the folder">↻</button></h2>
@@ -1155,6 +1159,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => (down = { x: e.client
 renderer.domElement.addEventListener("pointerup", (e) => {
   if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
   if (e.button === 2) {
+    const fi = forceAt(e); if (fi !== null) return showForceCtx(e.clientX, e.clientY, fi);
     if (handle) { const rr = rayAt(e); ray.ray.copy(rr); if (ray.intersectObject(handle, true)[0]) return showSecCtx(e.clientX, e.clientY); }
     const h = pick(e); if (h) showCtx(e.clientX, e.clientY, h.part, h); return;
   }
@@ -1478,6 +1483,84 @@ addEventListener("pointermove", (ev) => {
 });
 addEventListener("pointerup", () => { if (hDrag) { hDrag = null; controls.enabled = true; renderer.domElement.style.cursor = ""; down = null; } });
 
+// ---------- force arrows: drag = move along the surfaces (direction follows the surface normal), click = edit, right-click = menu
+function forceAt(ev, tolPx = 9) {        // screen-space: within tolPx of an arrow's shaft (they're thin UI arrows)
+  if (!feaArrows || !feaArrows.children.length) return null;
+  const r = renderer.domElement.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  const sp = (v) => { const q = v.clone().project(camera); return [(q.x + 1) / 2 * r.width, (1 - q.y) / 2 * r.height]; };
+  let best = null, bd = tolPx;
+  for (const a of feaArrows.children) {
+    const u = a.userData.ui; if (!u) continue;
+    const len = a.scale.x, A = sp(u.tip), B = sp(u.tip.clone().addScaledVector(u.dir, -len));
+    const dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((mx - A[0]) * dx + (my - A[1]) * dy) / L2));
+    const d = Math.hypot(mx - A[0] - t * dx, my - A[1] - t * dy);
+    if (d < bd) { bd = d; best = a.userData.fi; }
+  }
+  return best;
+}
+let fDrag = null;
+$("view").addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0 || hDrag) return;
+  const fi = forceAt(ev); if (fi === null) return;
+  ev.stopPropagation(); ev.preventDefault(); down = null;
+  fDrag = { i: fi, x: ev.clientX, y: ev.clientY, moved: false };
+  controls.enabled = false; renderer.domElement.style.cursor = "grabbing";
+}, true);
+addEventListener("pointermove", (ev) => {
+  if (!fDrag) {
+    if (!hDrag && ev.target === renderer.domElement && forceAt(ev) !== null) renderer.domElement.style.cursor = "grab";
+    return;
+  }
+  if (!fDrag.moved && Math.hypot(ev.clientX - fDrag.x, ev.clientY - fDrag.y) < 4) return;
+  fDrag.moved = true; hideForcePop();
+  const h = pick(ev); if (!h) return;
+  const f = fea.forces[fDrag.i], mag = Math.hypot(...f.vec) || 100;
+  const n = h.normal.clone().normalize();                             // the surface under the cursor (outward)
+  f.point = h.point.toArray().map((v) => +v.toFixed(3)); f.part = h.part.name;
+  f.vec = n.negate().multiplyScalar(mag).toArray().map((v) => +v.toFixed(1));     // pushes into the surface
+  drawForces();                                                       // cheap: a few small meshes
+});
+addEventListener("pointerup", (ev) => {
+  if (!fDrag) return;
+  const d = fDrag; fDrag = null; controls.enabled = true; renderer.domElement.style.cursor = ""; down = null;
+  if (d.moved) { feaFreeAlong(fea.forces[d.i].part, fea.forces[d.i].vec); feaSave(); }
+  else showForcePop(d.i, ev.clientX, ev.clientY);
+});
+function showForceCtx(x, y, i) {
+  const m = $("ctx"); m.innerHTML = "";
+  const hd = document.createElement("div"); hd.className = "head"; hd.textContent = `Force F${i + 1}`; m.appendChild(hd);
+  const add = (t, fn) => { const d = document.createElement("div"); d.textContent = t; d.onclick = () => { hideCtx(); fn(); }; m.appendChild(d); };
+  add("Edit Fx, Fy, Fz…", () => showForcePop(i, x, y));
+  add("Reverse direction", () => { const f = fea.forces[i]; f.vec = f.vec.map((v) => -v); feaSave(); });
+  add("Delete force", () => { hideForcePop(); fea.forces.splice(i, 1); feaSave(); });
+  m.style.display = "block";
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px"; m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+function hideForcePop() { $("fpop").style.display = "none"; }
+function showForcePop(i, x, y) {
+  const f = fea.forces[i]; if (!f) return;
+  const p = $("fpop");
+  p.innerHTML = `<div class="hd"><b>F${i + 1}</b><small title="${escapeHtml(f.part)}">${escapeHtml(f.part)}</small><button class="x" title="Close (Esc)">✕</button></div>` +
+    ["Fx", "Fy", "Fz"].map((n, k) => `<label>${n} <input type="number" step="10" value="${f.vec[k]}" data-k="${k}"> N</label>`).join("") +
+    `<div class="mag">|F| <span>${fmt(Math.hypot(...f.vec), 1)}</span> N</div><div class="row" style="margin:0"><button data-a="rev">Reverse</button><button data-a="del">Delete</button></div>`;
+  p.querySelectorAll("input").forEach((inp) => {
+    inp.oninput = (e) => { f.vec[+e.target.dataset.k] = +e.target.value || 0; p.querySelector(".mag span").textContent = fmt(Math.hypot(...f.vec), 1); drawForces(); };
+    inp.onchange = () => { feaFreeAlong(f.part, f.vec); feaSave(); };
+    inp.onkeydown = (e) => { if (e.key === "Enter") { e.target.blur(); } if (e.key === "Escape") hideForcePop(); };
+  });
+  p.querySelector(".x").onclick = hideForcePop;
+  p.querySelector('[data-a="rev"]').onclick = () => { f.vec = f.vec.map((v) => -v); feaSave(); showForcePop(i, x, y); };
+  p.querySelector('[data-a="del"]').onclick = () => { hideForcePop(); fea.forces.splice(i, 1); feaSave(); };
+  p.style.display = "block";
+  const r = p.getBoundingClientRect();
+  p.style.left = Math.min(x + 16, innerWidth - r.width - 6) + "px"; p.style.top = Math.max(6, Math.min(y - 20, innerHeight - r.height - 6)) + "px";
+  p.querySelector("input").focus(); p.querySelector("input").select();
+}
+addEventListener("pointerdown", (e) => { if ($("fpop").style.display === "block" && !$("fpop").contains(e.target) && forceAt(e) === null) hideForcePop(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") hideForcePop(); });
+
 // ---------- 2D FEA ----------
 const AX = ["x", "y", "z", "rx", "ry", "rz"], PETG_LIMIT = 0.019;
 // E (MPa), Poisson, yield / design strength (MPa). Printed plastics: typical FDM values (weaker across layers); wood: along the grain.
@@ -1559,7 +1642,8 @@ function drawForces() {
     const a = new THREE.Group(), body = solidArrow(1, new THREE.MeshBasicMaterial({ color: 0xd6336c, depthTest: false }));
     body.position.y = -1; a.add(body);
     a.position.copy(tip); a.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    a.traverse((x) => (x.renderOrder = 30)); a.userData.ui = { tip, dir };
+    a.traverse((x) => { x.renderOrder = 30; x.userData.force = i; }); a.userData.ui = { tip, dir }; a.userData.fi = i;
+    scaleForceArrows && (a.scale.setScalar(CFG.force_arrow_px * worldPerPx(tip)));
     feaArrows.add(a);
     const el = document.createElement("div"); el.className = "lbl"; el.textContent = `F${i + 1} ${fmt(mag, 0)} N`;
     const lb = new CSS2DObject(el); a.userData.label = lb; feaArrows.add(lb);
