@@ -385,9 +385,18 @@ const mb = (b) => (b / 1e6).toFixed(1) + " MB";
 
 // ---------- file list ----------
 let fileList = [];
-let rootInfo = null;
+let rootInfo = null, rootSeen = null;
+// settings stored per designs folder (file paths are relative to it); the viewer's start folder also reads the old
+// un-suffixed keys so nothing saved before this is lost
+const rk = (k) => k + "@" + (rootInfo?.root || "");
+const lsGet = (k) => localStorage.getItem(rk(k)) ?? (rootInfo && rootInfo.root === rootInfo.state ? localStorage.getItem(k) : null);
+const lsSet = (k, v) => localStorage.setItem(rk(k), v);
 async function refreshFiles() {
   [fileList, rootInfo] = await Promise.all([(await fetch("/api/files")).json(), (await fetch("/api/root")).json()]);
+  if (rootSeen !== rootInfo.root) {                         // folder (re)opened: its own fold state
+    rootSeen = rootInfo.root; fclosed.clear();
+    try { JSON.parse(lsGet("fclosed") || "[]").forEach((d) => fclosed.add(d)); } catch {}
+  }
   renderRoot(); renderFiles();
 }
 // designs folder: breadcrumb (click a segment = browse from there), ↑ parent, 📁 pick a sub-folder
@@ -407,9 +416,13 @@ async function setRoot(path) {
   const r = await (await fetch("/api/root", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) })).json();
   if (r.error) return alertBox(r.error);
   $("rootmenu").style.display = "none";
-  for (const f of [...files.keys()]) unload(f);                     // paths are relative to the folder
-  fclosed.clear(); localStorage.setItem("fclosed", "[]");
-  await refreshFiles(); loadNotes();
+  saveView();                                                        // remember this folder's open models first
+  restoring = true;                                                  // no saving while the folder switches
+  try {
+    for (const f of [...files.keys()]) unload(f);                   // paths are relative to the folder
+    await refreshFiles(); loadNotes();
+    await restoreView();                                             // reopen what was open in the new one
+  } finally { restoring = false; }
 }
 function alertBox(msg) { $("status").textContent = msg; }
 $("rootup").onclick = () => rootInfo?.parent && setRoot(rootInfo.parent);
@@ -428,7 +441,7 @@ $("rootpick").onclick = async () => {
 };
 // file tree: collapsible folders (state remembered), sort by name or date, reversible
 const fsort = JSON.parse(localStorage.getItem("fsort") || '{"by":"date","desc":true}');
-const fclosed = new Set(JSON.parse(localStorage.getItem("fclosed") || "[]"));
+const fclosed = new Set();
 function buildTree(list) {
   const root = { name: "", path: "", dirs: new Map(), files: [], mtime: 0 };
   for (const f of list) {
@@ -477,7 +490,7 @@ function renderFiles() {
       h.style.paddingLeft = 8 + depth * 14 + "px";
       h.innerHTML = `<span class="caret">${closed ? "▸" : "▾"}</span> ${d.name}/ <small>${n}</small><span class="here" title="Browse from this folder">⤷ open</span>`;
       h.querySelector(".here").onclick = (ev) => { ev.stopPropagation(); setRoot(rootInfo.root.replace(/\/$/, "") + "/" + d.path); };
-      h.onclick = () => { fclosed.has(d.path) ? fclosed.delete(d.path) : fclosed.add(d.path); localStorage.setItem("fclosed", JSON.stringify([...fclosed])); renderFiles(); };
+      h.onclick = () => { fclosed.has(d.path) ? fclosed.delete(d.path) : fclosed.add(d.path); lsSet("fclosed", JSON.stringify([...fclosed])); renderFiles(); };
       box.appendChild(h);
       if (!closed) walk(d, depth + 1);
     }
@@ -490,7 +503,7 @@ $("foldall").onclick = () => {
   const dirs = [...new Set(fileList.flatMap((f) => { const s = f.path.split("/"); return s.slice(0, -1).map((_, i) => s.slice(0, i + 1).join("/")); }))];
   const allClosed = dirs.every((d) => fclosed.has(d));
   fclosed.clear(); if (!allClosed) dirs.forEach((d) => fclosed.add(d));
-  localStorage.setItem("fclosed", JSON.stringify([...fclosed])); renderFiles();
+  lsSet("fclosed", JSON.stringify([...fclosed])); renderFiles();
 };
 $("filter").oninput = renderFiles;
 $("reload").onclick = refreshFiles;
@@ -1305,7 +1318,8 @@ document.querySelectorAll("h2.fold").forEach((h) => {
 
 // ---------- view state (survives the auto-reload) ----------
 function saveView() {
-  localStorage.setItem("view", JSON.stringify({ files: [...files.keys()], ortho: camera === ortho,
+  if (!rootInfo || restoring) return;
+  lsSet("view", JSON.stringify({ files: [...files.keys()], ortho: camera === ortho,
     pos: camera.position.toArray(), target: controls.target.toArray(), zoom: ortho.zoom, orthoH,
     hidden: parts.filter((p) => !p.group.visible).map((p) => p.file + "|" + p.name) }));
 }
@@ -1481,10 +1495,10 @@ const MAT = Object.assign({}, ...Object.values(MATERIALS));
 let fea = { file: null, target: null, axis: "auto", parts: {}, forces: [] }, feaJob = null, feaRes = null, feaObj = null, feaArrows = null;
 function feaFile() { return fea.target ? parts.find((p) => p.name === fea.target)?.file : parts.find((p) => p.group.visible)?.file; }
 function feaLoad(file) {
-  try { const v = JSON.parse(localStorage.getItem("fea:" + file) || "null"); if (v) { fea = v; return; } } catch {}
+  try { const v = JSON.parse(lsGet("fea:" + file) || "null"); if (v) { fea = v; return; } } catch {}
   fea = { file, target: null, axis: "auto", parts: {}, forces: [] };
 }
-function feaSave() { if (fea.file) localStorage.setItem("fea:" + fea.file, JSON.stringify(fea)); renderFea(); drawForces(); }
+function feaSave() { if (fea.file) lsSet("fea:" + fea.file, JSON.stringify(fea)); renderFea(); drawForces(); }
 function feaPart(p) {
   if (fea.file !== p.file) feaLoad(p.file);
   return (fea.parts[p.name] ||= { include: !/reference/i.test(p.name), anchors: Object.fromEntries(AX.map((a) => [a, true])) });
@@ -1586,7 +1600,7 @@ async function pollFea() {
   if (s.state === "error") { $("feastat").textContent = `FEA failed on ${where}: ${s.error}\n${(s.log || []).slice(-4).join("\n")}`; return; }
   $("feastat").textContent = `done on ${where} in ${fmt(s.seconds, 1)} s` + (s.notes?.length ? "\n" + s.notes.join("\n") : "");
   const res = await (await fetch("/files/" + s.result)).json();
-  localStorage.setItem("feaLast", s.run_id);
+  lsSet("feaLast", s.run_id);
   const setup = await (await fetch(`/files/_fea/${s.run_id}/setup.json`)).json();
   showFea(res, s.plane, setup.request);
 }
@@ -1857,7 +1871,7 @@ setInterval(() => {                 // catch hide/show/load/unload from any cont
   if (sig !== saveSoon.sig) { saveSoon.sig = sig; saveView(); }
 }, 1000);
 async function restoreView() {
-  let v; try { v = JSON.parse(localStorage.getItem("view") || "null"); } catch { v = null; }
+  let v; try { v = JSON.parse(lsGet("view") || "null"); } catch { v = null; }
   if (!v) return false;
   const avail = new Set(fileList.map((f) => f.path));
   for (const p of v.files) if (avail.has(p)) await load(p);
@@ -1941,7 +1955,7 @@ try {
 restoring = false;
 // re-show an FEA result: ?fea=<job id>, else the last one (if its design is loaded)
 (async () => {
-  const id = new URLSearchParams(location.search).get("fea") || localStorage.getItem("feaLast");
+  const id = new URLSearchParams(location.search).get("fea") || lsGet("feaLast");
   if (!id) return;
   try {
     const st = await (await fetch(`/files/_fea/${id}/setup.json`)).json();
