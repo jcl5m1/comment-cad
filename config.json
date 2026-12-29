@@ -1,0 +1,10 @@
+{
+  "_comment": "Viewer look-and-feel settings. Arrow sizes are fractions of the arrow's length; *_px are on-screen lengths (UI elements, independent of zoom).",
+  "arrow": {
+    "shaft_radius": 0.028,
+    "head_radius": 0.09,
+    "head_length": 0.16
+  },
+  "section_handle_px": 90,
+  "force_arrow_px": 70
+}

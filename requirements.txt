@@ -1,0 +1,5 @@
+cadquery>=2.4
+numpy
+scipy
+scikit-fem>=9
+gmsh

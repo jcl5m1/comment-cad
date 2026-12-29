@@ -1,0 +1,7 @@
+{
+  "label": "my-server",
+  "host": "user@my-server",
+  "remote_dir": "comment_cad_jobs",
+  "python": "~/venv/bin/python",
+  "wrapper": "nice -n 10"
+}
