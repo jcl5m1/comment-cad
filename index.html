@@ -1871,12 +1871,17 @@ setInterval(() => {                 // catch hide/show/load/unload from any cont
   if (restoring) return;
   const sig = parts.map((p) => p.file + "|" + p.name + (p.group.visible ? "1" : "0")).join(",") + [...files.keys()].join(",");
   if (sig !== saveSoon.sig) { saveSoon.sig = sig; saveView(); }
+  syncUrl();
 }, 1000);
-async function restoreView() {
+async function restoreView(only) {          // only: open these files (from the URL), keeping the saved camera / hidden parts
   let v; try { v = JSON.parse(lsGet("view") || "null"); } catch { v = null; }
-  if (!v) return false;
   const avail = new Set(fileList.map((f) => f.path));
-  for (const p of v.files) if (avail.has(p)) await load(p);
+  if (only) {
+    for (const p of only) if (avail.has(p)) await load(p); else toast(`not in this folder: ${p}`, 5000);
+    if (!v || v.files.join(",") !== only.join(",")) { renderTree(); return only.length > 0; }   // different set: default camera
+  }
+  if (!v) return false;
+  if (!only) for (const p of v.files) if (avail.has(p)) await load(p);
 
   camera.position.fromArray(v.pos); controls.target.fromArray(v.target);
   if (v.ortho) { orthoH = v.orthoH; ortho.zoom = v.zoom; setOrthoFrustum(); }
@@ -1939,11 +1944,26 @@ $("review").onclick = async () => {
 };
 
 // ---------- start ----------
+// the URL names the designs folder and the open files (?root=…&load=a.step,b.step), so a refresh or a shared
+// link opens the same thing; it is kept up to date as files are opened and closed
+const qs0 = new URLSearchParams(location.search);
+if (qs0.get("root")) {
+  const cur = await (await fetch("/api/root")).json();
+  if (cur.root !== qs0.get("root")) await fetch("/api/root", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: qs0.get("root") }) });
+}
+function syncUrl() {
+  if (!rootInfo) return;
+  const q = new URLSearchParams(location.search);
+  q.set("root", rootInfo.root);
+  if (files.size) q.set("load", [...files.keys()].join(",")); else q.delete("load");
+  const url = location.pathname + "?" + q.toString().replace(/%2F/g, "/").replace(/%2C/g, ",");
+  if (url !== location.pathname + location.search) history.replaceState(null, "", url);
+}
 await refreshFiles();
 await loadNotes();
 const want = new URLSearchParams(location.search).get("load");
 await loadOrients();
-if (want) { for (const p of want.split(",")) await load(p); } else await restoreView();
+if (want) await restoreView(want.split(",")); else await restoreView();
 // restore the section view (plane, offset, handle placement)
 try {
   const sv = JSON.parse(localStorage.getItem("section") || "null");
