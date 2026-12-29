@@ -170,7 +170,7 @@
       <div id="treelist"></div>
     <h2 class="fold" data-fold="feabody" title="Per-part settings are in the Components rows: elastic parts are meshed (pick the material); rigid parts take anchored axes and bond / push contact.">FEA (2D)</h2>
     <div id="feabody">
-      <div class="frow">Part: <b id="featarget">—</b></div>
+      <div class="frow" title="Elastic parts are meshed and analysed; set each part elastic / rigid in its Components row">Elastic: <b id="featarget">—</b></div>
       <div class="frow hint" id="feaplane"></div>
       <div style="margin-top:6px"><b title="Add a force: right-click a part › FEA: add force here">Forces</b> <button id="feaclear" title="Remove every FEA force">Clear forces</button></div>
       <div id="feaforces"></div>
@@ -1526,15 +1526,16 @@ function feaPlaneText() {
   const el = $("feaplane"); if (!el) return;
   const ax = (n) => { const k = [0, 1, 2].find((i) => Math.abs(Math.abs(n.getComponent(i)) - 1) < 1e-6);
     return k === undefined ? "tilted" : (n.getComponent(k) > 0 ? "+" : "−") + "xyz"[k]; };
-  el.textContent = section ? `Plane: section ${ax(section.n0)} @ ${fmt(section.off, 2)} mm` : "Plane: part mid-plane";
+  el.textContent = section ? `Plane: section ${ax(section.n0)} @ ${fmt(section.off, 2)} mm` : fea.forces.length ? "Plane: through force F1" : "Plane: part mid-plane";
   el.title = section ? `The section plane ⟂ ${v3(section.n0)}, offset ${fmt(section.off, 2)} mm. Drag its arrow to move it.`
-                     : "No section open, so the part's mid-plane (thinnest direction) is used. Open a section (right-click a face) to place the plane.";
+                     : "No section open: the plane is normal to the part's thinnest direction and passes through the first force's point (the part's mid-plane if there is no force). Open a section (right-click a face) to place it yourself.";
 }
 setInterval(feaPlaneText, 700);
 function openFold(id) { const h = document.querySelector(`[data-fold="${id}"]`); if (h?.classList.contains("closed")) h.click(); }
 function renderFea() {
   const file = fea.file;
-  $("featarget").textContent = fea.target ? feaElastic(fea.target) : "— (right-click a part › FEA: run)";
+  const el = parts.filter((p) => p.file === feaFileFor() && feaPart(p).include).map((p) => p.name);
+  $("featarget").textContent = el.length ? el.join(", ") : "none (mark a part elastic)";
   feaPlaneText();
   if (fea.file && files.has(fea.file)) renderTree();
   const fb = $("feaforces"); fb.innerHTML = fea.forces.length ? "" : `<span class="hint">none</span>`;

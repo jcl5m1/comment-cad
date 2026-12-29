@@ -468,11 +468,12 @@ def fea_prepare(body, stage=lambda s: None):
     if body.get("plane"):                                   # the viewer's section plane: any orientation
         nvec = np.array(body["plane"]["n"], float); nvec /= np.linalg.norm(nvec)
         org = np.array(body["plane"]["p"], float)
-    else:                                                   # mid-plane of the target, thinnest axis
-        ext = {"x": tb.xlen, "y": tb.ylen, "z": tb.zlen}
+    else:                                                   # no section: normal = target's thinnest axis, through
+        ext = {"x": tb.xlen, "y": tb.ylen, "z": tb.zlen}    # the first force's point (else the target's mid-plane)
         a0 = min(ext, key=ext.get)
         nvec = np.array({"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[a0], float)
-        org = np.array([tb.center.x, tb.center.y, tb.center.z])
+        fs = body.get("forces") or []
+        org = np.array(fs[0]["point"], float) if fs else np.array([tb.center.x, tb.center.y, tb.center.z])
     ax = next((k for k, d in (("x", (1, 0, 0)), ("y", (0, 1, 0)), ("z", (0, 0, 1))) if abs(abs(dot(nvec, d)) - 1) < 1e-6), None)
     if ax:                                                  # axis-aligned: keep the familiar (u, v) axes
         s_ = 1.0 if dot(nvec, {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[ax]) > 0 else -1.0
@@ -535,6 +536,9 @@ def fea_prepare(body, stage=lambda s: None):
             notes.append(f"force on {F['part']} skipped: part not cut by the plane"); continue
         p, vv = F["point"], F["vec"]
         p = [p[i] - org[i] for i in range(3)]
+        off = dot(p, nvec)
+        if abs(off) > 0.5:
+            notes.append(f"force on {F['part']} is {off:.1f} mm off the plane: applied at its projection onto the plane")
         oop = dot(vv, nvec)
         if abs(oop) > 1e-6:
             notes.append(f"force on {F['part']}: out-of-plane part {oop:.1f} N ignored (2D)")
