@@ -166,14 +166,12 @@
     <div id="files" class="scroll"></div>
     <div id="split" title="Drag to resize Designs / Components"></div>
     <div id="tree" class="scroll">
-      <h2>Components <span class="row" style="margin:0"><button id="featoggle" title="Show / hide the per-part FEA settings">FEA</button><button id="showall" title="Unhide all (A)">Unhide all</button></span></h2>
+      <h2>Components <span class="row" style="margin:0"><button id="featoggle" title="Show / hide the per-part FEA settings. Elastic parts are meshed (pick the material); rigid parts take anchored axes and bond / push contact.">FEA</button><button id="showall" title="Unhide all (A)">Unhide all</button></span></h2>
       <div id="treelist"></div>
-    <h2 class="fold" data-fold="feabody">FEA (2D)</h2>
+    <h2 class="fold" data-fold="feabody" title="Per-part settings are in the Components rows: elastic parts are meshed (pick the material); rigid parts take anchored axes and bond / push contact.">FEA (2D)</h2>
     <div id="feabody">
       <div class="frow">Part: <b id="featarget">—</b></div>
       <div class="frow hint" id="feaplane"></div>
-      <div class="hint">Per-part settings are in the Components rows: <b>elastic</b> parts are meshed (pick the material);
-        <b>rigid</b> parts take anchored axes and bond / push contact.</div>
       <div style="margin-top:6px"><b>Forces</b> <span class="hint">(right-click a part › Add force here)</span> <button id="feaclear" title="Remove every FEA force">Clear forces</button></div>
       <div id="feaforces"></div>
       <div class="frow" style="margin-top:6px"><button id="fearun" class="on">Run 2D FEA</button><button id="feashow">Hide result</button>
@@ -1526,8 +1524,11 @@ function feaFreeAlong(name, vec) {     // a rigid part can't pass on a load alon
 }
 function feaPlaneText() {
   const el = $("feaplane"); if (!el) return;
-  el.textContent = section ? `Plane: the section plane ⟂ ${v3(section.n0)}, offset ${fmt(section.off, 2)} mm (drag its arrow to move it)`
-                           : "Plane: no section open, so the part's mid-plane (thinnest direction) is used. Open a section to place it.";
+  const ax = (n) => { const k = [0, 1, 2].find((i) => Math.abs(Math.abs(n.getComponent(i)) - 1) < 1e-6);
+    return k === undefined ? "tilted" : (n.getComponent(k) > 0 ? "+" : "−") + "xyz"[k]; };
+  el.textContent = section ? `Plane: section ${ax(section.n0)} @ ${fmt(section.off, 2)} mm` : "Plane: part mid-plane";
+  el.title = section ? `The section plane ⟂ ${v3(section.n0)}, offset ${fmt(section.off, 2)} mm. Drag its arrow to move it.`
+                     : "No section open, so the part's mid-plane (thinnest direction) is used. Open a section (right-click a face) to place the plane.";
 }
 setInterval(feaPlaneText, 700);
 function openFold(id) { const h = document.querySelector(`[data-fold="${id}"]`); if (h?.classList.contains("closed")) h.click(); }
