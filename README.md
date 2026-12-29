@@ -25,7 +25,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
   info: type, radius, axis, area and length.
 - **Comments:** click a feature and type a note. A numbered pin marks the spot. Each comment has a reply thread, and replies
   carry the current selection. There's also a free chat box for messages that aren't tied to a feature.
-- **Send for review:** writes `viewer_review.json` with state `pending`. An agent watching that file reviews the open comments,
+- **Send all comments:** writes `viewer_review.json` with state `pending`. An agent watching that file reviews the open comments,
   updates the designs and replies in the threads. It posts progress with
   `server.py --review working | log "msg" | done "summary"`, and the page reloads when the review is done. Comments are stored in
   `viewer_notes.json` in the designs folder.

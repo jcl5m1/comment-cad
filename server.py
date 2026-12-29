@@ -4,13 +4,14 @@ Run:  python server.py [--root DESIGNS_DIR] [--port 8765]   then open http://loc
       DESIGNS_DIR defaults to $COMMENT_CAD_ROOT, else ./out under the current directory.
       Optional remote FEA: fea_remote.json next to this file (see fea_remote.example.json).
 
-  GET  /api/files              STEP files under the designs root (STL hidden from the list)
+  GET  /api/files              STEP files under the designs browser's folder (STL hidden from the list)
+  GET/POST /api/root           that folder: {root, parent, dirs}; POST {path} changes it (remembered)
   GET  /api/mesh?path=...      STEP -> JSON: per part (assembly leaf / solid) positions, indices, triangle->face map,
                                B-rep face info (type, area, centre, normal, radius). Cached by path + mtime.
   GET  /files/<path>           raw file (STL is loaded directly by the page)
   GET/POST/PUT/DELETE /api/notes   comments: <root>/viewer_notes.json (Claude reads them; adds "reply" + "status")
   POST /api/cura {path, part}  open the part in UltiMaker Cura (print STL when there is one, else exported)
-  GET/POST /api/review         "Send for review": <root>/viewer_review.json; Claude's watcher picks up state "pending",
+  GET/POST /api/review         "Send all comments": <root>/viewer_review.json; Claude's watcher picks up state "pending",
                                Claude sets working/done with:  viewer/server.py --review done "message"
 """
 import json
@@ -39,6 +40,38 @@ def _arg(name, default=None):
 
 
 OUT = os.path.abspath(_arg("--root") or os.environ.get("COMMENT_CAD_ROOT") or os.path.join(os.getcwd(), "out"))
+# OUT holds the viewer's state (comments, review, print orientations, FEA jobs). The folder the designs browser
+# shows (BROWSE) starts there and can be changed from the page (parent folder, sub-folder); it is remembered.
+ROOTF = os.path.join(OUT, "viewer_root.json")
+try:
+    BROWSE = json.load(open(ROOTF))["root"]
+    assert os.path.isdir(BROWSE)
+except Exception:
+    BROWSE = OUT
+SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "_fea", "_cura", "site-packages", ".cache"}
+MAX_FILES = 4000
+
+
+def set_browse(path):
+    global BROWSE
+    p = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isdir(p):
+        raise FileNotFoundError(path)
+    BROWSE = p
+    with open(ROOTF, "w") as f:
+        json.dump(dict(root=p), f)
+    return root_info()
+
+
+def root_info():
+    try:
+        subs = sorted(d for d in os.listdir(BROWSE) if os.path.isdir(os.path.join(BROWSE, d)) and not d.startswith(".") and d not in SKIP_DIRS)
+    except OSError:
+        subs = []
+    par = os.path.dirname(BROWSE)
+    return dict(root=BROWSE, parent=par if par != BROWSE else None, home=os.path.expanduser("~"), state=OUT, dirs=subs)
+
+
 NOTES = os.path.join(OUT, "viewer_notes.json")
 ORIENT = os.path.join(OUT, "viewer_orient.json")    # print orientation per part: {"file::part": {normal, point, ...}}
 
@@ -103,21 +136,34 @@ _cache, _lock = {}, threading.Lock()
 PROGRESS = {}                           # rel path -> {stage, done, total} while a STEP is being meshed
 
 
-def _safe(rel):
-    p = os.path.realpath(os.path.join(OUT, rel))
-    if not p.startswith(os.path.realpath(OUT) + os.sep) or not os.path.isfile(p):
+def _safe(rel, base=None):
+    base = base or BROWSE
+    if base == BROWSE and rel.startswith("_fea/"):          # FEA job files live with the state, not the designs
+        base = OUT
+    p = os.path.realpath(os.path.join(base, rel))
+    if not p.startswith(os.path.realpath(base) + os.sep) or not os.path.isfile(p):
         raise FileNotFoundError(rel)
     return p
 
 
 def list_files():
     out = []
-    for d, _, fs in os.walk(OUT):
+    for d, dirs, fs in os.walk(BROWSE):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP_DIRS]
+        if os.path.relpath(d, BROWSE).count(os.sep) >= 8:
+            dirs[:] = []
         for f in fs:
             if f.lower().endswith(LIST_EXT):
                 p = os.path.join(d, f)
-                st = os.stat(p)
-                out.append(dict(path=os.path.relpath(p, OUT), size=st.st_size, mtime=st.st_mtime))
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                out.append(dict(path=os.path.relpath(p, BROWSE), size=st.st_size, mtime=st.st_mtime))
+                if len(out) >= MAX_FILES:
+                    break
+        if len(out) >= MAX_FILES:
+            break
     return sorted(out, key=lambda r: (os.path.dirname(r["path"]).count(os.sep), r["path"].lower()))
 
 
@@ -205,7 +251,7 @@ def mesh_step(path):
         if key in _cache:
             return _cache[key]
     t0 = time.time()
-    rel = os.path.relpath(path, OUT)
+    rel = os.path.relpath(path, BROWSE)
     PROGRESS[rel] = dict(stage="reading STEP", done=0, total=0)
     parts = []
     leaves = _leaves(path)
@@ -332,7 +378,7 @@ def send_to_cura(rel, part):
     r = subprocess.run(["open", "-a", CURA_APP, stl], capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or "open failed")
-    return dict(ok=True, stl=os.path.relpath(stl, OUT), print_ready=ready)
+    return dict(ok=True, stl=stl, print_ready=ready)
 
 
 def _notes():
@@ -619,6 +665,8 @@ class H(SimpleHTTPRequestHandler):
                 return self._file(os.path.join(HERE, "config.json"), "application/json")
             if u.path == "/api/files":
                 return self._json(list_files())
+            if u.path == "/api/root":
+                return self._json(root_info())
             if u.path == "/api/notes":
                 return self._json(_notes())
             if u.path == "/api/orient":
@@ -658,6 +706,12 @@ class H(SimpleHTTPRequestHandler):
                 return self._json(fea_start(body))
             except Exception as e:
                 return self._json({"error": str(e)}, 400)
+        if urlparse(self.path).path == "/api/root":
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            try:
+                return self._json(set_browse(body.get("path", "")))
+            except FileNotFoundError as e:
+                return self._json({"error": f"no such folder: {e}"}, 404)
         if urlparse(self.path).path == "/api/orient":
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             d = _orients()
@@ -693,6 +747,7 @@ class H(SimpleHTTPRequestHandler):
             return self._json({"error": "not found"}, 404)
         n = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         n["id"] = uuid.uuid4().hex[:8]
+        n["root"] = BROWSE                                 # file paths in the note are relative to this folder
         n["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
         notes = _notes()
         notes.append(n)
@@ -737,5 +792,5 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--orient":       # Claude: --orient [filter] -> overhang report
         print(orient_report(sys.argv[2] if len(sys.argv) > 2 else None))
         sys.exit(0)
-    print(f"CAD viewer: http://localhost:{PORT}  (files from {OUT}; notes -> {NOTES})")
+    print(f"comment-cad: http://localhost:{PORT}  (designs from {BROWSE}; comments and state in {OUT})")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

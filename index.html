@@ -77,6 +77,15 @@
   .pin.focus { background:var(--sel); box-shadow:0 0 0 3px rgba(28,126,214,.3); }
   #notesbox { flex:1; }
   aside h2 { background:#ebebe7; margin:8px 0 6px; padding:6px 12px; min-height:26px; border-top:1px solid #deded8; border-bottom:1px solid #deded8; }
+  #rootbar { display:flex; align-items:center; gap:4px; margin:0 12px 6px; font:11px ui-monospace,Menlo,monospace; color:var(--muted); }
+  #rootbar button { padding:1px 6px; }
+  #rootpath { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+  #rootpath a { cursor:pointer; color:inherit; text-decoration:none; } #rootpath a:hover { color:#1c6fd1; text-decoration:underline; }
+  #rootmenu { display:none; margin:0 12px 6px; max-height:220px; overflow:auto; border:1px solid var(--line); border-radius:6px; background:#fff; font-size:12px; }
+  #rootmenu div { padding:3px 8px; cursor:pointer; white-space:nowrap; } #rootmenu div:hover { background:#eef3fb; }
+  #rootmenu .use { position:sticky; top:0; background:#f6f6f3; border-bottom:1px solid var(--line); font-weight:600; }
+  .folder .here { display:none; float:right; margin-right:8px; font-size:11px; color:#1c6fd1; }
+  .folder:hover .here { display:inline; }
   aside h2:first-child { margin-top:0; border-top:0; }
   h2.fold { cursor:pointer; user-select:none; justify-content:flex-start; }
   h2.fold > button { margin-left:auto; }
@@ -145,7 +154,9 @@
 <div id="ctx"></div><div id="toast"></div>
 <div id="app">
   <aside class="left">
-    <h2>Designs <button id="reload" title="Rescan out/">↻</button></h2>
+    <h2>Designs <button id="reload" title="Rescan the folder">↻</button></h2>
+    <div id="rootbar"><button id="rootup" title="Browse the parent folder">↑</button><span id="rootpath" title=""></span><button id="rootpick" title="Choose a folder…">📁</button></div>
+    <div id="rootmenu"></div>
     <input type="search" id="filter" placeholder="Filter files…">
     <div class="row"><span style="color:var(--muted);font-size:12px;align-self:center">Sort</span>
       <button id="sortby" title="Sort by name or modified date">Name</button><button id="sortdir" title="Reverse order">↑</button>
@@ -210,7 +221,7 @@
     <div id="cbody" class="scroll" style="flex:1;display:flex;flex-direction:column;min-height:0">
     <div id="chatbox"><textarea id="chattext" placeholder="Message Claude (not tied to a feature)… Enter sends, Shift+Enter = new line"></textarea>
       <button id="chatsend" class="on" title="Posts the message and starts a review">Send</button></div>
-    <button id="review" title="Claude reviews the open comments, updates the designs, and this page reloads">Send for review</button>
+    <button id="review" title="Claude reviews the open comments, updates the designs, and this page reloads">Send all comments</button>
     <div id="reviewstate"></div>
     <div id="notesbox" class="scroll"></div>
     </div>
@@ -372,15 +383,52 @@ const mb = (b) => (b / 1e6).toFixed(1) + " MB";
 
 // ---------- file list ----------
 let fileList = [];
+let rootInfo = null;
 async function refreshFiles() {
-  fileList = await (await fetch("/api/files")).json();
-  renderFiles();
+  [fileList, rootInfo] = await Promise.all([(await fetch("/api/files")).json(), (await fetch("/api/root")).json()]);
+  renderRoot(); renderFiles();
 }
+// designs folder: breadcrumb (click a segment = browse from there), ↑ parent, 📁 pick a sub-folder
+function renderRoot() {
+  const r = rootInfo; if (!r) return;
+  const segs = r.root.split("/").filter(Boolean), el = $("rootpath"); el.innerHTML = ""; el.title = r.root;
+  const home = r.home.split("/").filter(Boolean);
+  const isHome = home.length <= segs.length && home.every((s, i) => s === segs[i]);
+  const parts = [];
+  segs.forEach((s, i) => { if (isHome && i < home.length - 1) return;
+    parts.push(`<a data-p="/${segs.slice(0, i + 1).join("/")}">${isHome && i === home.length - 1 ? "~" : escapeHtml(s)}</a>`); });
+  el.innerHTML = "\u200e" + (isHome ? "" : "/") + parts.join("/") + "\u200e";        // LRM: keep order inside the rtl ellipsis
+  el.querySelectorAll("a").forEach((a) => a.onclick = () => setRoot(a.dataset.p));
+  $("rootup").disabled = !r.parent;
+}
+async function setRoot(path) {
+  const r = await (await fetch("/api/root", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) })).json();
+  if (r.error) return alertBox(r.error);
+  $("rootmenu").style.display = "none";
+  for (const f of [...files.keys()]) unload(f);                     // paths are relative to the folder
+  fclosed.clear(); localStorage.setItem("fclosed", "[]");
+  await refreshFiles(); loadNotes();
+}
+function alertBox(msg) { $("status").textContent = msg; }
+$("rootup").onclick = () => rootInfo?.parent && setRoot(rootInfo.parent);
+$("rootpick").onclick = async () => {
+  const m = $("rootmenu");
+  if (m.style.display === "block") { m.style.display = "none"; return; }
+  const r = rootInfo = await (await fetch("/api/root")).json();
+  m.innerHTML = "";
+  const add = (txt, cls, fn) => { const d = document.createElement("div"); d.textContent = txt; if (cls) d.className = cls; d.onclick = fn; m.appendChild(d); };
+  add(`✓ keep ${r.root.split("/").pop() || "/"}/`, "use", () => m.style.display = "none");
+  if (r.parent) add(`↑ ${r.parent.split("/").pop() || "/"}/  (parent)`, "", () => setRoot(r.parent));
+  add("⌂ home", "", () => setRoot(r.home));
+  if (r.state !== r.root) add("↩ the viewer's start folder", "", () => setRoot(r.state));
+  for (const d of r.dirs) add(`📁 ${d}/`, "", () => setRoot(r.root.replace(/\/$/, "") + "/" + d));
+  m.style.display = "block";
+};
 // file tree: collapsible folders (state remembered), sort by name or date, reversible
 const fsort = JSON.parse(localStorage.getItem("fsort") || '{"by":"date","desc":true}');
 const fclosed = new Set(JSON.parse(localStorage.getItem("fclosed") || "[]"));
 function buildTree(list) {
-  const root = { name: "out", path: "", dirs: new Map(), files: [], mtime: 0 };
+  const root = { name: "", path: "", dirs: new Map(), files: [], mtime: 0 };
   for (const f of list) {
     const segs = f.path.split("/"); let node = root;
     for (let i = 0; i < segs.length - 1; i++) {
@@ -425,7 +473,8 @@ function renderFiles() {
       const d = it.d, closed = !q && fclosed.has(d.path), n = countFiles(d);
       const h = document.createElement("div"); h.className = "folder";
       h.style.paddingLeft = 8 + depth * 14 + "px";
-      h.innerHTML = `<span class="caret">${closed ? "▸" : "▾"}</span> ${d.name}/ <small>${n}</small>`;
+      h.innerHTML = `<span class="caret">${closed ? "▸" : "▾"}</span> ${d.name}/ <small>${n}</small><span class="here" title="Browse from this folder">⤷ open</span>`;
+      h.querySelector(".here").onclick = (ev) => { ev.stopPropagation(); setRoot(rootInfo.root.replace(/\/$/, "") + "/" + d.path); };
       h.onclick = () => { fclosed.has(d.path) ? fclosed.delete(d.path) : fclosed.add(d.path); localStorage.setItem("fclosed", JSON.stringify([...fclosed])); renderFiles(); };
       box.appendChild(h);
       if (!closed) walk(d, depth + 1);
@@ -1821,7 +1870,7 @@ function showReview(r) {
   const busyR = r.state === "pending" || r.state === "working";
   $("review").disabled = busyR;
   const t0 = parseLocal(r.requested);
-  $("review").textContent = busyR ? `Review in progress… ${t0 ? clock(Date.now() - t0) : ""}` : "Send for review";
+  $("review").textContent = busyR ? `Review in progress… ${t0 ? clock(Date.now() - t0) : ""}` : "Send all comments";
   if (busyR) {
     const log = (r.log || []).slice(-3);
     $("reviewstate").innerHTML = `<div>${RS[r.state]}</div>` +
