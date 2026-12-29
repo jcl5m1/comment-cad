@@ -488,7 +488,7 @@ function renderFiles() {
     e.className = "file" + (files.has(f.path) ? " loaded" : "");
     e.style.paddingLeft = 14 + depth * 14 + "px";
     const kb = f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.round(f.size / 1e3) + " kB";
-    e.innerHTML = `${f.path.split("/").pop()} <small>${kb} · ${ago(f.mtime)}</small>${f.versions ? ` <small class="ver" title="${f.versions} saved version(s), newest ${f.version}. Right-click to open one.">v${f.versions}</small>` : ""}`;
+    e.innerHTML = `${f.path.split("/").pop()} <small>${kb} · ${ago(f.mtime)}</small>${f.version ? ` <small class="ver" title="version ${f.version} (${f.versions} saved). Right-click to open an older one.">${f.version}</small>` : ""}`;
     e.oncontextmenu = (ev) => { ev.preventDefault(); showFileCtx(ev.clientX, ev.clientY, f, e); };
     e.title = f.path + "\nmodified " + new Date(f.mtime * 1000).toLocaleString() + (files.has(f.path) ? "\n(click to unload)" : "\n(click to load)");
     e.onclick = () => files.has(f.path) ? unload(f.path) : load(f.path);
