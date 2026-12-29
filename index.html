@@ -82,6 +82,8 @@
   .pin.focus { background:var(--sel); box-shadow:0 0 0 3px rgba(28,126,214,.3); }
   #notesbox { flex:1; }
   aside h2 { background:#ebebe7; margin:8px 0 6px; padding:6px 12px; min-height:26px; border-top:1px solid #deded8; border-bottom:1px solid #deded8; }
+  #newrow { margin:0 12px 6px; } #newrow input, .file input.ren { width:100%; box-sizing:border-box; font:12px system-ui; padding:3px 6px; border:1px solid #1c6fd1; border-radius:5px; }
+  .file small.ver { color:#7048e8; }
   #rootbar { display:flex; align-items:center; gap:4px; margin:0 12px 6px; font:11px ui-monospace,Menlo,monospace; color:var(--muted); }
   #rootbar button { padding:1px 6px; }
   #rootpath { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
@@ -130,8 +132,6 @@
   #diag .row { display:flex; gap:6px; justify-content:flex-end; }
   #feastat .pbar { height:6px; background:#e9ecef; border-radius:3px; margin:4px 0; overflow:hidden; }
   #feastat .pbar div { height:100%; background:#1c7ed6; transition:width .4s linear; }
-  #chatbox { display:flex; gap:6px; margin:6px 12px; align-items:flex-end; }
-  #chatbox textarea { flex:1; min-height:38px; max-height:140px; resize:vertical; font:12px system-ui; padding:6px; border:1px solid var(--line); border-radius:6px; }
   .note.chat { border-left:3px solid #7048e8; }
   #feastat { font:12px ui-monospace,Menlo,monospace; white-space:pre-wrap; margin-top:6px; }
   #fearesult { font:12px/1.45 ui-monospace,Menlo,monospace; white-space:pre-wrap; background:#f7f7f5; border-radius:6px; padding:6px; margin-top:6px; display:none; }
@@ -160,7 +160,8 @@
 <div id="ctx"></div><div id="fpop"></div><div id="toast"></div>
 <div id="app">
   <aside class="left">
-    <h2>Designs <button id="reload" title="Rescan the folder">↻</button></h2>
+    <h2>Designs <span class="row" style="margin:0"><button id="newdesign" title="New design in this folder">＋</button><button id="reload" title="Rescan the folder">↻</button></span></h2>
+    <div id="newrow" style="display:none"><input id="newname" placeholder="new design name, Enter creates (Esc cancels)"></div>
     <div id="rootbar"><button id="rootup" title="Browse the parent folder">↑</button><span id="rootpath" title=""></span><button id="rootpick" title="Choose a folder…">📁</button></div>
     <div id="rootmenu"></div>
     <input type="search" id="filter" placeholder="Filter files…">
@@ -223,8 +224,6 @@
     </div>
     <h2 class="fold" data-fold="cbody">Comments <button id="notesclear" title="Delete all comments">Clear all</button></h2>
     <div id="cbody" class="scroll" style="flex:1;display:flex;flex-direction:column;min-height:0">
-    <div id="chatbox"><textarea id="chattext" placeholder="Message Claude (not tied to a feature)… Enter sends, Shift+Enter = new line"></textarea>
-      <button id="chatsend" class="on" title="Posts the message and starts a review">Send</button></div>
     <button id="review" title="Claude reviews the open comments, updates the designs, and this page reloads">Send all comments</button>
     <div id="reviewstate"></div>
     <div id="notesbox" class="scroll"></div>
@@ -475,7 +474,8 @@ function renderFiles() {
     e.className = "file" + (files.has(f.path) ? " loaded" : "");
     e.style.paddingLeft = 14 + depth * 14 + "px";
     const kb = f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.round(f.size / 1e3) + " kB";
-    e.innerHTML = `${f.path.split("/").pop()} <small>${kb} · ${ago(f.mtime)}</small>`;
+    e.innerHTML = `${f.path.split("/").pop()} <small>${kb} · ${ago(f.mtime)}</small>${f.versions ? ` <small class="ver" title="${f.versions} saved version(s), newest ${f.version}. Right-click to open one.">v${f.versions}</small>` : ""}`;
+    e.oncontextmenu = (ev) => { ev.preventDefault(); showFileCtx(ev.clientX, ev.clientY, f, e); };
     e.title = f.path + "\nmodified " + new Date(f.mtime * 1000).toLocaleString() + (files.has(f.path) ? "\n(click to unload)" : "\n(click to load)");
     e.onclick = () => files.has(f.path) ? unload(f.path) : load(f.path);
     box.appendChild(e);
@@ -498,6 +498,58 @@ function renderFiles() {
     }
   })(buildTree(list), 0);
 }
+// new design / rename / versions
+async function postJson(url, body) { return (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json(); }
+$("newdesign").onclick = () => { $("newrow").style.display = "block"; $("newname").value = ""; $("newname").focus(); };
+$("newname").addEventListener("keydown", async (e) => {
+  if (e.key === "Escape") { $("newrow").style.display = "none"; return; }
+  if (e.key !== "Enter") return;
+  const name = $("newname").value.trim(); if (!name) return;
+  const r = await postJson("/api/new", { name });
+  if (r.error) return toast(r.error, 4000);
+  $("newrow").style.display = "none"; await refreshFiles(); await load(r.path);
+  closeComment(); $("notetext").focus();
+  toast(`Created ${r.path}. Describe the design in the comment box, then Send all comments.`, 6000);
+});
+$("newname").addEventListener("blur", () => setTimeout(() => ($("newrow").style.display = "none"), 150));
+function renameInline(f, row) {
+  const old = f.path.split("/").pop(), inp = document.createElement("input"); inp.className = "ren"; inp.value = old;
+  row.innerHTML = ""; row.appendChild(inp); row.onclick = (e) => e.stopPropagation();
+  inp.focus(); inp.setSelectionRange(0, old.replace(/\.(step|stp)$/i, "").length);
+  let done = false;
+  const finish = async (ok) => {
+    if (done) return; done = true;
+    const name = inp.value.trim();
+    if (ok && name && name !== old) {
+      const r = await postJson("/api/rename", { path: f.path, name });
+      if (r.error) { toast(r.error, 4000); }
+      else {
+        for (const k of ["fea:", "orient:"]) { const v = lsGet(k + f.path); if (v !== null) lsSet(k + r.path, v); }
+        if (files.has(f.path)) { unload(f.path); await refreshFiles(); await load(r.path); await loadNotes(); return; }
+        await loadNotes();
+      }
+    }
+    refreshFiles();
+  };
+  inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true);
+}
+async function showFileCtx(x, y, f, row) {
+  const m = $("ctx"); m.innerHTML = "";
+  const hd = document.createElement("div"); hd.className = "head"; hd.textContent = f.path.split("/").pop(); m.appendChild(hd);
+  const add = (t, fn, title) => { const d = document.createElement("div"); d.textContent = t; if (title) d.title = title; d.onclick = () => { hideCtx(); fn(); }; m.appendChild(d); return d; };
+  add(files.has(f.path) ? "Close" : "Open", () => (files.has(f.path) ? unload(f.path) : load(f.path)));
+  add("Rename…", () => renameInline(f, row));
+  const vs = f.versions ? await (await fetch("/api/versions?path=" + encodeURIComponent(f.path))).json() : [];
+  if (vs.length) {
+    const h2 = document.createElement("div"); h2.className = "head"; h2.textContent = "Versions (open alongside to compare)"; m.appendChild(h2);
+    vs.slice(0, 15).forEach((v, k) => add(`${k === 0 ? "● " : "   "}${v.version}${k === 0 ? "  (current)" : ""}`, () => load(v.path), v.path));
+  }
+  m.style.display = "block";
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px"; m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+const fileLabel = (p) => { const v = p.match(/^(.*?)\.versions\/([^/]+)\/(\d{6}_\d{6})\.\w+$/); return v ? `${v[2]} @${v[3]}` : p.split("/").pop(); };
 function countFiles(d) { let n = d.files.length; for (const c of d.dirs.values()) n += countFiles(c); return n; }
 $("sortby").onclick = () => { fsort.by = fsort.by === "name" ? "date" : "name"; fsort.desc = fsort.by === "date"; localStorage.setItem("fsort", JSON.stringify(fsort)); renderFiles(); };
 $("sortdir").onclick = () => { fsort.desc = !fsort.desc; localStorage.setItem("fsort", JSON.stringify(fsort)); renderFiles(); };
@@ -580,6 +632,7 @@ async function load(path) {
     }
     parts.filter((p) => p.file === path).forEach(buildPrint);
     renderTree(); renderFiles(); fit(); renderNotes();
+    if (!draft || draft.kind === "doc") closeComment();               // whole-design box follows the open design
   } catch (e) {
     files.delete(path); setInfo("Load failed: " + e.message);
   }
@@ -595,6 +648,7 @@ function unload(path) {
   for (const g of [...world.children]) if (!live.has(g)) world.remove(g);
   if (selected && selected.part.file === path) select(null);
   files.delete(path); renderTree(); renderFiles(); renderNotes();
+  if (!draft || draft.kind === "doc") closeComment();
 }
 
 // split an STL into connected bodies (shared vertex positions); keeps the merged index for face-region growing
@@ -630,7 +684,7 @@ function renderTree() {
   for (const f of files.values()) {
     const g = document.createElement("div"); g.className = "grp";
     const allVis = f.parts.every((p) => p.group.visible);
-    g.innerHTML = `<input type="checkbox" ${allVis ? "checked" : ""}><span title="${f.path}">${f.path.split("/").pop()}</span><button class="x" title="Unload">✕</button>`;
+    g.innerHTML = `<input type="checkbox" ${allVis ? "checked" : ""}><span title="${f.path}">${fileLabel(f.path)}</span><button class="x" title="Unload">✕</button>`;
     g.querySelector("input").onchange = (e) => { f.parts.forEach((p) => (p.group.visible = e.target.checked)); renderTree(); };
     g.querySelector("button").onclick = () => unload(f.path);
     box.appendChild(g);
@@ -988,10 +1042,11 @@ function renderNotes() {
   const shown = (focusId ? notes.filter((n) => n.id === focusId) : [...notes].reverse());   // newest first
   for (const n of shown) {
     const i = num.get(n.id) - 1;
-    const e = document.createElement("div"); e.className = "note" + (n.kind === "chat" ? " chat" : "") + (n.id === focusId ? " focus" : "");
+    const e = document.createElement("div"); e.className = "note" + (!n.point ? " chat" : "") + (n.id === focusId ? " focus" : "");
     const st = n.status === "done" ? '<span class="chip done">done</span>' : '<span class="chip">open</span>';
     const msgs = threadOf(n).map((m) => `<div class="msg ${m.who === "claude" ? "claude" : "you"}"><b>${m.who === "claude" ? "Claude" : "You"}:</b> ${escapeHtml(m.text)}${m.selection?.length ? `<small title="${escapeHtml(m.selection.map((x) => x.feature).join("\n\n"))}">📎 ${m.selection.length} selected</small>` : ""}${m.time ? `<small>${m.time}</small>` : ""}</div>`).join("");
     const where = n.kind === "chat" ? `💬 message${n.files?.length ? " · viewing " + n.files.map((f) => f.split("/").pop()).join(", ") : ""}`
+      : !n.point ? `📄 ${n.file ? "whole design · " + n.file.split("/").pop() : "folder"}`
       : `${n.file.split("/").pop()} · ${escapeHtml(n.part)}${n.feature ? " · " + n.feature.split("\n")[0] : ""}`;
     e.innerHTML = `<b>#${i + 1}</b>${st} ${escapeHtml(n.note)}<small>${where} · ${n.time || ""}</small>${msgs}`;
     const del = document.createElement("button"); del.className = "x"; del.textContent = "✕"; del.title = "Delete"; del.style.float = "right";
@@ -1015,7 +1070,7 @@ function renderNotes() {
     e.appendChild(rb);
     e.onclick = () => { if (n.point && files.has(n.file)) { controls.target.set(...n.point); controls.update(); } if (n.id !== focusId) focusNote(n.id); };
     box.appendChild(e);
-    if (n.kind !== "chat" && !files.has(n.file)) { e.style.opacity = 0.55; e.title = "model not loaded"; }
+    if (n.point && !files.has(n.file)) { e.style.opacity = 0.55; e.title = "model not loaded"; }
   }
   for (const n of notes) if (n.point && files.has(n.file)) {
     const i = num.get(n.id) - 1;
@@ -1036,8 +1091,18 @@ function updatePins() {          // a pin shows only while its part is loaded an
 }
 const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 let editing = null;
-function closeComment() { draft = null; editing = null; $("noteform").style.display = "none"; }
+// with no feature selected the comment box stays open and applies to the whole design (or the folder if none is open)
+function docTarget() { const ks = [...files.keys()]; return ks.length ? ks[ks.length - 1] : null; }
+function closeComment() {
+  const keep = draft?.kind === "doc" ? $("notetext").value : "";
+  editing = null; const f = docTarget();
+  draft = { kind: "doc", file: f, part: null, point: null, files: [...files.keys()], camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
+  $("notehead").textContent = f ? `Comment on the whole design: ${f.split("/").pop()}` : "Comment on this folder (no design open)";
+  $("notetext").placeholder = f ? "What should change in this design? (Ctrl/Cmd+Enter saves)" : "What should be made or changed? (Ctrl/Cmd+Enter saves)";
+  $("noteform").style.display = "block"; $("notetext").value = keep;
+}
 function openComment(h, focus) {
+  const carry = draft?.kind === "doc" ? $("notetext").value.trim() : "";      // keep what was typed for the design
   editing = null;
   draft = { file: h.part.file, part: h.part.name, point: h.point.toArray().map((v) => +v.toFixed(3)),
     normal: h.normal.toArray().map((v) => +v.toFixed(4)), face_id: h.faceId ?? null, face: h.face ?? null,
@@ -1049,7 +1114,8 @@ function openComment(h, focus) {
     selection: multi.length > 1 ? multi.map((m) => ({ part: m.part.name, kind: m.kind || "face", point: m.point.toArray().map((v) => +v.toFixed(3)), feature: featureDesc(m) })) : null, camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
   $("notehead").textContent = (multi.length > 1 ? `Comment on ${multi.length} selected · last: ` : "Comment on: ") + h.part.name + (h.kind === "vertex" ? " · corner" : h.kind === "edge" ? ` · edge #${h.edgeId} ${h.edge.type}`
     : h.face ? ` · face #${h.faceId} ${h.face.type}` : "");
-  $("noteform").style.display = "block"; $("notetext").value = ""; if (focus) $("notetext").focus();
+  $("notetext").placeholder = "Comment on this feature: what should change? (Ctrl/Cmd+Enter saves)";
+  $("noteform").style.display = "block"; $("notetext").value = carry; if (focus) $("notetext").focus();
 }
 function noteClick(h) {
   highlight(h);
@@ -1063,13 +1129,14 @@ async function saveComment() {        // returns true if something was saved
   } else if (draft) {
     if (!text) { $("notetext").focus(); return false; }
     draft.note = text;
+    if (draft.kind === "doc") { draft.file = docTarget(); draft.files = [...files.keys()]; }
     await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
   } else return false;
   closeComment(); await loadNotes();
   return true;
 }
 $("notesave").onclick = () => saveComment();
-$("notecancel").onclick = () => closeComment();
+$("notecancel").onclick = () => { $("notetext").value = ""; if (draft?.kind === "doc") return; select(null); };
 $("notetext").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("notesave").click(); });
 $("notesclear").onclick = async () => { if (notes.length && confirmInline()) { await fetch("/api/notes", { method: "DELETE" }); loadNotes(); } };
 let clearArmed = 0;
@@ -2005,20 +2072,6 @@ async function pollReview() {
   if (r.state === "done" && reviewSeq !== null && r.seq === reviewSeq) { localStorage.removeItem("reviewSeq"); saveView(); location.reload(); return; }
   if (r.state === "pending" || r.state === "working") setTimeout(pollReview, 2000);
 }
-// free chat message: a note with no feature, posted and sent for review at once
-async function sendChat() {
-  const text = $("chattext").value.trim(); if (!text) return $("chattext").focus();
-  const note = { kind: "chat", note: text, file: null, part: null, point: null, files: [...files.keys()],
-    selection: selInfo(), camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
-  $("chatsend").disabled = true;
-  try {
-    await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(note) });
-    $("chattext").value = ""; await loadNotes();
-    $("review").click();
-  } finally { $("chatsend").disabled = false; }
-}
-$("chatsend").onclick = sendChat;
-$("chattext").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $("review").onclick = async () => {
   if ((draft || editing) && $("notetext").value.trim()) await saveComment();   // auto-save a pending comment
   const open = notes.filter((n) => n.status !== "done").length;
@@ -2070,6 +2123,7 @@ restoring = false;
     if (res.ok) showFea(res, st.plane, new URLSearchParams(location.search).get("diag") ? st.request : null);
   } catch (e) { console.log("FEA restore", e); }
 })();
+if (!draft) closeComment();
 reviewSeq = localStorage.getItem("reviewSeq") ? +localStorage.getItem("reviewSeq") : null;
 pollReview();
 setInterval(saveView, 5000);

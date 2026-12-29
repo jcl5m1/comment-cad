@@ -24,7 +24,11 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **Picking:** click a face, edge or corner (it snaps to the nearest one). Shift+click selects several. The panel shows B-rep
   info: type, radius, axis, area and length.
 - **Comments:** click a feature and type a note. A numbered pin marks the spot. Each comment has a reply thread, and replies
-  carry the current selection. There's also a free chat box for messages that aren't tied to a feature.
+  carry the current selection. With nothing selected, the comment box applies to the whole design (or the folder when
+  no design is open).
+- **New designs, rename, versions:** ＋ in the Designs panel creates an empty design in the current folder (describe it in a
+  comment and send it). Right-click a file to rename it or open an older version alongside the current one. A version
+  is saved as `.versions/<file>/<YYMMDD_HHMMSS>.step` each time a review is sent and finished, for every design that changed.
 - **Send all comments:** writes `viewer_review.json` with state `pending`. An agent watching that file reviews the open comments,
   updates the designs and replies in the threads. It posts progress with
   `server.py --review working | log "msg" | done "summary"`, and the page reloads when the review is done. Comments are stored in

@@ -5,6 +5,8 @@ Run:  python server.py [--root DESIGNS_DIR] [--port 8765]   then open http://loc
       Optional remote FEA: fea_remote.json next to this file (see fea_remote.example.json).
 
   GET  /api/files              STEP files under the designs browser's folder (STL hidden from the list)
+  POST /api/new {name}         new empty design in that folder;  POST /api/rename {path, name}
+  GET  /api/versions?path=     saved versions <dir>/.versions/<file>/<YYMMDD_HHMMSS>.step (made at each review)
   GET/POST /api/root           that folder: {root, parent, dirs}; POST {path} changes it (remembered)
   GET  /api/mesh?path=...      STEP -> JSON: per part (assembly leaf / solid) positions, indices, triangle->face map,
                                B-rep face info (type, area, centre, normal, radius). Cached by path + mtime.
@@ -159,12 +161,114 @@ def list_files():
                     st = os.stat(p)
                 except OSError:
                     continue
-                out.append(dict(path=os.path.relpath(p, BROWSE), size=st.st_size, mtime=st.st_mtime))
+                vs = versions(p)
+                out.append(dict(path=os.path.relpath(p, BROWSE), size=st.st_size, mtime=st.st_mtime,
+                                versions=len(vs), version=vs[0].split(".")[0] if vs else None))
                 if len(out) >= MAX_FILES:
                     break
         if len(out) >= MAX_FILES:
             break
     return sorted(out, key=lambda r: (os.path.dirname(r["path"]).count(os.sep), r["path"].lower()))
+
+
+# ---------------- versions: <dir>/.versions/<file name>/<YYMMDD_HHMMSS>.<ext>, stamped with the file's mtime ----------
+def _vdir(p):
+    return os.path.join(os.path.dirname(p), ".versions", os.path.basename(p))
+
+
+def _stamp(p):
+    return time.strftime("%y%m%d_%H%M%S", time.localtime(os.path.getmtime(p)))
+
+
+def versions(p):
+    d = _vdir(p)
+    try:
+        return sorted((f for f in os.listdir(d) if not f.startswith(".")), reverse=True)
+    except OSError:
+        return []
+
+
+def snapshot(p):
+    """keep a copy of the file as it is now (no-op if this exact state is already the newest version)"""
+    import shutil
+    if not os.path.isfile(p) or os.path.getsize(p) == 0:
+        return None
+    ext = os.path.splitext(p)[1]
+    name = _stamp(p) + ext
+    vs = versions(p)
+    if vs and vs[0] == name:
+        return None
+    os.makedirs(_vdir(p), exist_ok=True)
+    shutil.copy2(p, os.path.join(_vdir(p), name))
+    return name
+
+
+def snapshot_all():
+    """called at each review hand-off and completion: a new version of every design that changed"""
+    made = []
+    for f in list_files():
+        n = snapshot(os.path.join(BROWSE, f["path"]))
+        if n:
+            made.append(f"{f['path']}@{n}")
+    return made
+
+
+EMPTY_STEP = """ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('comment-cad: new design (no geometry yet)'),'2;1');
+FILE_NAME('{name}','{time}',(''),(''),'comment-cad','comment-cad','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+ENDSEC;
+END-ISO-10303-21;
+"""
+
+
+def _clean_name(name, ext=".step"):
+    name = os.path.basename(name.strip())
+    if not name or name.startswith(".") or re.search(r'[\\/:*?"<>|]', name):
+        raise ValueError("bad file name")
+    if not name.lower().endswith((".step", ".stp")):
+        name += ext
+    return name
+
+
+def new_design(name, folder=""):
+    d = os.path.realpath(os.path.join(BROWSE, folder or ""))
+    if not (d == os.path.realpath(BROWSE) or d.startswith(os.path.realpath(BROWSE) + os.sep)) or not os.path.isdir(d):
+        raise ValueError("bad folder")
+    p = os.path.join(d, _clean_name(name))
+    if os.path.exists(p):
+        raise ValueError(f"{os.path.basename(p)} already exists")
+    with open(p, "w") as f:
+        f.write(EMPTY_STEP.format(name=os.path.basename(p), time=time.strftime("%Y-%m-%dT%H:%M:%S")))
+    return dict(path=os.path.relpath(p, BROWSE))
+
+
+def rename_design(rel, name):
+    old = _safe(rel)
+    new = os.path.join(os.path.dirname(old), _clean_name(name, os.path.splitext(old)[1]))
+    if os.path.exists(new):
+        raise ValueError(f"{os.path.basename(new)} already exists")
+    os.rename(old, new)
+    if os.path.isdir(_vdir(old)):
+        os.rename(_vdir(old), _vdir(new))
+    so, sn = os.path.splitext(old)[0] + ".stl", os.path.splitext(new)[0] + ".stl"
+    if os.path.exists(so) and not os.path.exists(sn):
+        os.rename(so, sn)
+    nrel = os.path.relpath(new, BROWSE)
+    notes = _notes()
+    for n in notes:
+        if n.get("file") == rel and n.get("root", BROWSE) == BROWSE:
+            n["file"] = nrel
+    _save_notes(notes)
+    o = _orients()
+    for k in [k for k in o if k.startswith(rel + "::")]:
+        o[nrel + k[len(rel):]] = o.pop(k)
+        o[nrel + k[len(rel):]]["file"] = nrel
+    _save_orients(o)
+    return dict(path=nrel)
 
 
 def _leaves(path):
@@ -182,6 +286,9 @@ def _leaves(path):
     r = STEPCAFControl_Reader()
     r.SetNameMode(True)
     if r.ReadFile(path) != IFSelect_RetDone or not r.Transfer(doc):
+        with open(path, errors="ignore") as f:
+            if "comment-cad: new design" in f.read(2000):
+                return []                                   # a new, still empty design
         raise RuntimeError("STEP read failed")
     st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
 
@@ -325,6 +432,14 @@ def set_review(state, message=None):
             json.dump(r, f, indent=1)
         return r
     r["state"] = state
+    if state in ("pending", "done"):
+        try:
+            made = snapshot_all()                           # pending: baseline; done: what the review changed
+            if made:
+                r.setdefault("versions", []).extend(made)
+                r["versions"] = r["versions"][-50:]
+        except Exception as e:
+            sys.stderr.write(f"snapshot failed: {e}\n")
     if state == "pending":
         r["seq"] = r.get("seq", 0) + 1
         r["requested"] = now
@@ -671,6 +786,11 @@ class H(SimpleHTTPRequestHandler):
                 return self._json(list_files())
             if u.path == "/api/root":
                 return self._json(root_info())
+            if u.path == "/api/versions":
+                p = _safe(q["path"][0])
+                rel = q["path"][0]
+                return self._json([dict(version=v.split(".")[0], path=os.path.relpath(os.path.join(_vdir(p), v), BROWSE))
+                                   for v in versions(p)])
             if u.path == "/api/notes":
                 return self._json(_notes())
             if u.path == "/api/orient":
@@ -709,6 +829,14 @@ class H(SimpleHTTPRequestHandler):
             try:
                 return self._json(fea_start(body))
             except Exception as e:
+                return self._json({"error": str(e)}, 400)
+        if urlparse(self.path).path in ("/api/new", "/api/rename"):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            try:
+                if urlparse(self.path).path == "/api/new":
+                    return self._json(new_design(body.get("name", ""), body.get("folder", "")))
+                return self._json(rename_design(body.get("path", ""), body.get("name", "")))
+            except (ValueError, FileNotFoundError) as e:
                 return self._json({"error": str(e)}, 400)
         if urlparse(self.path).path == "/api/root":
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -790,11 +918,14 @@ class H(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2 and sys.argv[1] == "--review":        # Claude: --review working|log|done ["message"]
-        print(json.dumps(set_review(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)))
+    av = sys.argv
+    if "--review" in av:                                       # agent: --review working|log|done ["message"]
+        i = av.index("--review")
+        print(json.dumps(set_review(av[i + 1], av[i + 2] if len(av) > i + 2 and not av[i + 2].startswith("--") else None)))
         sys.exit(0)
-    if len(sys.argv) > 1 and sys.argv[1] == "--orient":       # Claude: --orient [filter] -> overhang report
-        print(orient_report(sys.argv[2] if len(sys.argv) > 2 else None))
+    if "--orient" in av:                                       # agent: --orient [filter] -> overhang report
+        i = av.index("--orient")
+        print(orient_report(av[i + 1] if len(av) > i + 1 and not av[i + 1].startswith("--") else None))
         sys.exit(0)
     print(f"comment-cad: http://localhost:{PORT}  (designs from {BROWSE}; comments and state in {OUT})")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
