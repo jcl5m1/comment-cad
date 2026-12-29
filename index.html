@@ -39,6 +39,11 @@
   .part { padding:2px 12px 2px 22px; display:flex; gap:6px; align-items:center; cursor:pointer; }
   .part:hover { background:#f0f0ec; } .part.sel { background:#e7f1fb; }
   .part span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pfea { display:flex; gap:3px; align-items:center; padding:0 8px 4px 44px; white-space:nowrap; }
+  .pfea select { max-width:110px; font-size:11px; }
+  .pfea .kind { font:11px ui-monospace,Menlo,monospace; padding:1px 5px; border-radius:6px; border:1px solid #b8c4d6; background:#fff; color:#444; min-width:52px; }
+  .pfea .kind.el { background:#e6f4ea; border-color:#8cc59d; color:#1e6b34; }
+  #feabody { padding:0 12px 10px; }
   .sw { width:10px; height:10px; border-radius:2px; flex:none; }
   button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:6px; padding:4px 8px; cursor:pointer; color:var(--text); }
   button:hover { background:#f0f0ec; } button.on { background:var(--text); color:#fff; border-color:var(--text); }
@@ -107,9 +112,6 @@
   #feabody { padding:0 12px 8px; font:12px system-ui; }
   #feabody table { width:100%; border-collapse:collapse; } #feabody td { padding:2px 2px; vertical-align:middle; }
   #feabody .anch { white-space:nowrap; }
-  #feaparts td { white-space:nowrap; }
-  #feaparts select { max-width:96px; }
-  #feaparts td.nm { width:100%; max-width:0; overflow:hidden; text-overflow:ellipsis; }   /* name takes what is left, truncated */
   .anchgrp { display:inline-flex; border:1px solid #b8c4d6; border-radius:6px; overflow:hidden; white-space:nowrap; }
   .anchgrp button { border:0; border-right:1px solid #d0d7e2; border-radius:0; margin:0; padding:2px 4px; min-width:0;
                     font:11px ui-monospace,Menlo,monospace; background:#fff; color:#444; cursor:pointer; }
@@ -164,8 +166,21 @@
     <div id="files" class="scroll"></div>
     <div id="split" title="Drag to resize Designs / Components"></div>
     <div id="tree" class="scroll">
-      <h2>Components <span class="row" style="margin:0"><button id="showall" title="Unhide all (A)">Unhide all</button></span></h2>
+      <h2>Components <span class="row" style="margin:0"><button id="featoggle" title="Show / hide the per-part FEA settings">FEA</button><button id="showall" title="Unhide all (A)">Unhide all</button></span></h2>
       <div id="treelist"></div>
+    <h2 class="fold" data-fold="feabody">FEA (2D)</h2>
+    <div id="feabody">
+      <div class="frow">Part: <b id="featarget">—</b></div>
+      <div class="frow hint" id="feaplane"></div>
+      <div class="hint">Per-part settings are in the Components rows: <b>elastic</b> parts are meshed (pick the material);
+        <b>rigid</b> parts take anchored axes and bond / push contact.</div>
+      <div style="margin-top:6px"><b>Forces</b> <span class="hint">(right-click a part › Add force here)</span> <button id="feaclear" title="Remove every FEA force">Clear forces</button></div>
+      <div id="feaforces"></div>
+      <div class="frow" style="margin-top:6px"><button id="fearun" class="on">Run 2D FEA</button><button id="feashow">Hide result</button>
+        <label title="deformation scale: the arrows step 0, 1, 10, 100, 1000 (or type any value)">deform ×<input type="number" id="feascale" value="0" min="0" step="1"></label></div>
+      <div id="feastat"></div>
+      <div id="fearesult"></div>
+    </div>
     </div>
   </aside>
   <div class="handle" id="hleft" title="Click: collapse / expand the browser ( [ ) · drag: resize"><span></span></div>
@@ -203,19 +218,6 @@
       <div class="hint" id="notehead">Comment on this feature</div>
       <textarea id="notetext" placeholder="Comment on this feature: what should change? (Ctrl/Cmd+Enter saves)"></textarea>
       <div class="row"><button id="notesave" class="on">Save comment</button><button id="notecancel">Cancel</button></div>
-    </div>
-    <h2 class="fold" data-fold="feabody">FEA (2D)</h2>
-    <div id="feabody">
-      <div class="frow">Part: <b id="featarget">—</b></div>
-      <div class="frow hint" id="feaplane"></div>
-      <div class="hint">Elastic parts (✓) are meshed; unchecked = rigid body, tick its anchored axes.</div>
-      <table id="feaparts"></table>
-      <div style="margin-top:6px"><b>Forces</b> <span class="hint">(right-click a part › Add force here)</span> <button id="feaclear" title="Remove every FEA force">Clear forces</button></div>
-      <div id="feaforces"></div>
-      <div class="frow" style="margin-top:6px"><button id="fearun" class="on">Run 2D FEA</button><button id="feashow">Hide result</button>
-        <label title="deformation scale: the arrows step 0, 1, 10, 100, 1000 (or type any value)">deform ×<input type="number" id="feascale" value="0" min="0" step="1"></label></div>
-      <div id="feastat"></div>
-      <div id="fearesult"></div>
     </div>
     <h2 class="fold" data-fold="cbody">Comments <button id="notesclear" title="Delete all comments">Clear all</button></h2>
     <div id="cbody" class="scroll" style="flex:1;display:flex;flex-direction:column;min-height:0">
@@ -627,12 +629,44 @@ function renderTree() {
       r.oncontextmenu = (e) => { e.preventDefault(); showCtx(e.clientX, e.clientY, p, null); };
       r.ondblclick = () => fit([p]);
       box.appendChild(r);
+      if (showFeaRows && f.path === feaFileFor()) box.appendChild(feaRow(p));
     }
   }
   if (typeof updatePins === "function") updatePins();
   syncOverlays();
 }
 $("showall").onclick = () => { parts.forEach((p) => (p.group.visible = true)); renderTree(); };
+// FEA settings live in the component rows (for the design the FEA is set up on: the last one used, else the first loaded)
+let showFeaRows = localStorage.getItem("feaRows") !== "0";
+$("featoggle").classList.toggle("on", showFeaRows);
+$("featoggle").onclick = () => { showFeaRows = !showFeaRows; localStorage.setItem("feaRows", showFeaRows ? "1" : "0"); $("featoggle").classList.toggle("on", showFeaRows); renderTree(); };
+function feaFileFor() { return files.has(fea.file) ? fea.file : files.keys().next().value; }
+function feaRow(p) {
+  const c = feaPart(p), d = document.createElement("div"); d.className = "pfea";
+  d.onclick = (e) => e.stopPropagation();
+  const kind = document.createElement("button"); kind.className = "kind" + (c.include ? " el" : "");
+  kind.textContent = c.include ? "elastic" : "rigid";
+  kind.title = c.include ? "elastic: meshed and analysed. Click to make it a rigid body." : "rigid: not meshed, moves as a body. Click to make it elastic (meshed).";
+  kind.onclick = () => { c.include = !c.include; feaSave(); };
+  d.appendChild(kind);
+  if (c.include) {
+    const sel = document.createElement("select"); sel.title = "material";
+    sel.innerHTML = Object.entries(MATERIALS).map(([g, ms]) => `<optgroup label="${g}">` + Object.keys(ms).map((m) => `<option${m === (c.material || "PETG") ? " selected" : ""}>${escapeHtml(m)}</option>`).join("") + "</optgroup>").join("");
+    sel.onchange = (e) => { c.material = e.target.value; feaSave(); }; d.appendChild(sel);
+  } else {
+    const grp = document.createElement("span"); grp.className = "anchgrp"; grp.title = "anchored (fixed) axes of this rigid part: blue = fixed";
+    AX.forEach((a) => { const b = document.createElement("button"); b.textContent = a; b.className = c.anchors[a] ? "on" : "";
+      b.onclick = () => { c.anchors[a] = !c.anchors[a]; feaSave(); }; grp.appendChild(b); });
+    d.appendChild(grp);
+    if (c.bond === undefined) c.bond = AX.every((a) => c.anchors[a]);
+    const bb = document.createElement("button"); bb.className = "bondbtn" + (c.bond ? " on" : "");
+    bb.textContent = c.bond ? "bond" : "push";
+    bb.title = c.bond ? "bonded: glued to the elastic parts it touches (pulls as well as pushes), e.g. a clamped or bolted support. Click for push-only contact."
+                      : "contact: can only push on the elastic parts it touches, it lets go when pulled. Click to bond (glue) it.";
+    bb.onclick = () => { c.bond = !c.bond; feaSave(); }; d.appendChild(bb);
+  }
+  return d;
+}
 
 // ---------- picking ----------
 const ray = new THREE.Raycaster();
@@ -1487,30 +1521,7 @@ function renderFea() {
   const file = fea.file;
   $("featarget").textContent = fea.target ? feaElastic(fea.target) : "— (right-click a part › FEA: run)";
   feaPlaneText();
-  const tb = $("feaparts"); tb.innerHTML = "";
-  parts.filter((p) => p.file === file).forEach((p) => {
-    const c = feaPart(p), tr = document.createElement("tr");
-    tr.innerHTML = `<td><input type="checkbox" ${c.include ? "checked" : ""} title="elastic (meshed) / rigid"></td><td class="nm" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</td>`;
-    const td = document.createElement("td"); td.className = "anch";
-    if (!c.include) {
-      const grp = document.createElement("span"); grp.className = "anchgrp"; grp.title = "anchored (fixed) axes of this rigid part: blue = fixed";
-      AX.forEach((a) => { const b = document.createElement("button"); b.textContent = a; b.className = c.anchors[a] ? "on" : "";
-        b.onclick = () => { c.anchors[a] = !c.anchors[a]; feaSave(); }; grp.appendChild(b); });
-      td.appendChild(grp);
-      if (c.bond === undefined) c.bond = AX.every((a) => c.anchors[a]);
-      const bb = document.createElement("button"); bb.className = "bondbtn" + (c.bond ? " on" : "");
-      bb.textContent = c.bond ? "bond" : "push";
-      bb.title = c.bond ? "bonded: glued to the elastic parts it touches (pulls as well as pushes), e.g. a clamped or bolted support. Click for push-only contact."
-                        : "contact: can only push on the elastic parts it touches, it lets go when pulled. Click to bond (glue) it.";
-      bb.onclick = () => { c.bond = !c.bond; feaSave(); }; td.appendChild(bb);
-    }
-    else { const sel = document.createElement("select"); sel.title = "material";
-      sel.innerHTML = Object.entries(MATERIALS).map(([g, ms]) => `<optgroup label="${g}">` + Object.keys(ms).map((m) => `<option${m === (c.material || "PETG") ? " selected" : ""}>${escapeHtml(m)}</option>`).join("") + "</optgroup>").join("");
-      sel.onchange = (e) => { c.material = e.target.value; feaSave(); }; td.appendChild(sel); }
-    tr.appendChild(td);
-    tr.querySelector("input").onchange = (e) => { c.include = e.target.checked; feaSave(); };
-    tb.appendChild(tr);
-  });
+  if (fea.file && files.has(fea.file)) renderTree();
   const fb = $("feaforces"); fb.innerHTML = fea.forces.length ? "" : `<span class="hint">none</span>`;
   fea.forces.forEach((f, i) => {
     const d = document.createElement("div"); d.className = "fitem";
