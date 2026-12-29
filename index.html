@@ -1051,7 +1051,7 @@ let focusId = null;                  // a pin / card was clicked: show only that
 function focusNote(id) { focusId = focusId === id ? null : id; renderNotes(); }
 const threadOf = (n) => (n.thread || []).concat(n.reply && !(n.thread || []).length ? [{ who: "claude", text: n.reply }] : []);
 function renderNotes() {
-  setTimeout(updatePins, 0);
+  setTimeout(updatePins, 0); updateReviewBtn();
   pins.forEach((p) => { overlay.remove(p); p.element.remove(); }); pins.length = 0;
   const box = $("notesbox"); box.innerHTML = "";
   const num = new Map(notes.map((n, i) => [n.id, i + 1]));          // stable numbers: #1 = oldest (matches pins)
@@ -2086,10 +2086,20 @@ const RS = { pending: "Sent — waiting for Claude to pick it up…", working: "
 let lastReview = null, reviewTick = null;
 const parseLocal = (t) => { const m = /(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)/.exec(t || ""); return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null; };
 const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+// the button is live only when there is something new to send: an open comment, or text typed in the comment box
+function updateReviewBtn() {
+  const r = lastReview || {}, busyR = r.state === "pending" || r.state === "working";
+  const open = notes.filter((n) => n.status !== "done").length;
+  const typed = (draft || editing) && $("notetext").value.trim();
+  const b = $("review");
+  b.disabled = busyR || (!open && !typed);
+  b.title = busyR ? "A review is in progress" : b.disabled ? "No new comments since the last review"
+          : "Claude reviews the open comments, updates the designs, and this page reloads";
+}
 function showReview(r) {
   lastReview = r;
   const busyR = r.state === "pending" || r.state === "working";
-  $("review").disabled = busyR;
+  updateReviewBtn();
   const t0 = parseLocal(r.requested);
   $("review").textContent = busyR ? `Review in progress… ${t0 ? clock(Date.now() - t0) : ""}` : "Send all comments";
   if (busyR) {
@@ -2117,6 +2127,8 @@ $("review").onclick = async () => {
   const r = await (await fetch("/api/review", { method: "POST" })).json();
   reviewSeq = r.seq; localStorage.setItem("reviewSeq", r.seq); showReview(r); setTimeout(pollReview, 1500);
 };
+
+$("notetext").addEventListener("input", updateReviewBtn);
 
 // ---------- start ----------
 // the URL names the designs folder and the open files (?root=…&load=a.step,b.step), so a refresh or a shared
