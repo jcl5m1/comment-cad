@@ -895,6 +895,10 @@ class H(SimpleHTTPRequestHandler):
         notes = _notes()
         for n in notes:
             if n.get("id") == nid:
+                if "callout" in body and len(body) == 1:      # a constraint label was dragged: layout only
+                    n["callout"] = body["callout"]
+                    _save_notes(notes)
+                    return self._json(n)
                 n["note"] = body.get("note", n.get("note"))
                 n["edited"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 _save_notes(notes)
