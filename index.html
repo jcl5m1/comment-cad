@@ -1262,7 +1262,7 @@ function renderNotes() {
   }
 }
 // constraints: kept measurements, drawn as dimension callouts until their comment is deleted (Clear measures leaves
-// them). The measured segment is green; black extension lines run from its ends out to a dimension line through the
+// them). Black extension lines run from the measured points out to a dimension line (with arrows) through the
 // label, which you can drag (on the principal plane facing the view most directly). The position is saved in the note.
 const conObjs = [], conDraw = new Map();
 const calloutCol = () => (document.documentElement.dataset.theme === "dark" ? 0xe6e6e0 : 0x111111);
@@ -1271,9 +1271,8 @@ function conLines(n, c) {           // line objects for constraint n with its la
   const k = n.constraint, a = new THREE.Vector3(...k.from), b = new THREE.Vector3(...k.to), out = [];
   const mk = (pts, color) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
     l.renderOrder = 9; overlay.add(l); out.push(l); };          // transparent: drawn after (over) see-through parts
-  mk([a, b], 0x0ca678);
   const mid = a.clone().add(b).multiplyScalar(0.5), ab = b.clone().sub(a), L = ab.length();
-  if (k.unit === "°" || L < 1e-9) { if (c.distanceTo(mid) > 1e-6) mk([mid, c], calloutCol()); return out; }
+  if (k.unit === "°" || L < 1e-9) { mk([a, b], 0x0ca678); if (c.distanceTo(mid) > 1e-6) mk([mid, c], calloutCol()); return out; }   // angle: green line between the two features
   const u = ab.divideScalar(L), w = c.clone().sub(mid), off = w.clone().addScaledVector(u, -w.dot(u));   // offset ⟂ the segment
   const a2 = a.clone().add(off), b2 = b.clone().add(off);
   if (off.length() > 1e-6) { mk([a, a2], calloutCol()); mk([b, b2], calloutCol()); }
