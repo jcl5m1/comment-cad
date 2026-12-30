@@ -1,10 +1,52 @@
 {
-  "_comment": "Viewer look-and-feel settings. Arrow sizes are fractions of the arrow's length; *_px are on-screen lengths (UI elements, independent of zoom).",
+  "_comment": "CommentCAD tunable values. Sizes: arrow parts are fractions of the arrow's length; *_px are on-screen pixels (independent of zoom). Angles in degrees, lengths in mm, colours as #rrggbb. Missing keys use the defaults in index.html.",
   "arrow": {
     "shaft_radius": 0.028,
     "head_radius": 0.09,
     "head_length": 0.16
   },
-  "section_handle_px": 90,
-  "force_arrow_px": 70
+  "section": {
+    "fade_deg": 10,
+    "handle_px": 90,
+    "handle_color": "#7048e8",
+    "hatch_px": 9,
+    "cap_lighten": 0.25,
+    "_fade_deg": "width of the cross-fade between the two kept halves, centred on edge-on to the plane (0 = hard switch)"
+  },
+  "force": {
+    "arrow_px": 70,
+    "pick_px": 9
+  },
+  "pick": {
+    "vertex_px": 9,
+    "edge_px": 6,
+    "highlight_color": "#ff8c42"
+  },
+  "edges": {
+    "crease_deg": 28
+  },
+  "camera": {
+    "fov": 40,
+    "damping": 0.15
+  },
+  "print": {
+    "overhang_deg": 50,
+    "layer_h": 0.2
+  },
+  "theme": {
+    "light": {
+      "bg": "#f4f4f2",
+      "grid1": "#c8c8c2",
+      "grid2": "#e2e2dc",
+      "edge": "#2b2b28",
+      "edge_opacity": 0.55
+    },
+    "dark": {
+      "bg": "#1b1c1e",
+      "grid1": "#4a4c52",
+      "grid2": "#303236",
+      "edge": "#d8d8d0",
+      "edge_opacity": 0.35
+    }
+  }
 }

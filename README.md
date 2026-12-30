@@ -63,7 +63,10 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
 - **Send to Cura** (macOS): right-click a part. If a print STL exists next to the STEP file it's used, otherwise the part
   is exported.
 
-Look and feel (arrow sizes and on-screen control sizes) lives in `config.json`.
+Tunable values live in `config.json`: arrow and on-screen control sizes, the section view's cross-fade width
+(`section.fade_deg`, the angle around edge-on over which the two halves blend), pick radii, edge crease angle, camera
+field of view and damping, print-check overhang angle and layer height, and the light/dark 3D colours. Keys left out use the
+defaults in `index.html`.
 
 ## Files
 
