@@ -45,6 +45,8 @@
   .file:hover { background:var(--hover); } .file.loaded { color:var(--sel); font-weight:600; }
   .file small { color:var(--muted); font-weight:400; }
   .grp { padding:6px 12px 2px; display:flex; gap:6px; align-items:center; font-weight:600; }
+  .grp .tw { width:12px; flex:none; cursor:pointer; color:var(--text2); user-select:none; text-align:center; }
+  .grp .cnt { flex:none; font-weight:400; color:var(--text2); font-size:11px; }
   .grp span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .part { padding:2px 12px 2px 22px; display:flex; gap:6px; align-items:center; cursor:pointer; }
   .part:hover { background:var(--hover); } .part.sel { background:var(--selbg); }
@@ -258,11 +260,12 @@ const CFG = {
   force: { arrow_px: 70, pick_px: 9 },
   pick: { vertex_px: 9, edge_px: 6, highlight_color: "#ff8c42" },
   edges: { crease_deg: 28 },
+  grid: { full_at: 0.1, fade_decades: 1, hide_at: 1.0, line_px: 1.0, opacity: 1.0 },
   camera: { fov: 40, damping: 0.15 },
   print: { overhang_deg: 50, layer_h: 0.2 },
   theme: {
-    light: { bg: "#f4f4f2", grid1: "#c8c8c2", grid2: "#e2e2dc", edge: "#2b2b28", edge_opacity: 0.55 },
-    dark:  { bg: "#1b1c1e", grid1: "#4a4c52", grid2: "#303236", edge: "#d8d8d0", edge_opacity: 0.35 } },
+    light: { bg: "#f4f4f2", grid1: "#c8c8c2", edge: "#2b2b28", edge_opacity: 0.55 },
+    dark:  { bg: "#1b1c1e", grid1: "#4a4c52", edge: "#d8d8d0", edge_opacity: 0.35 } },
 };
 const deepMerge = (a, b) => { for (const [k, v] of Object.entries(b || {})) a[k] = v && typeof v === "object" && !Array.isArray(v) && a[k] && typeof a[k] === "object" ? deepMerge(a[k], v) : v; return a; };
 try { deepMerge(CFG, await (await fetch("/config.json", { cache: "no-store" })).json()); } catch {}
@@ -282,7 +285,7 @@ const view = $("view");
 const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
 renderer.localClippingEnabled = true;
 renderer.setPixelRatio(window.devicePixelRatio);
-const th3 = (t) => ({ bg: new THREE.Color(t.bg), grid1: new THREE.Color(t.grid1), grid2: new THREE.Color(t.grid2), edge: new THREE.Color(t.edge), edgeOp: t.edge_opacity });
+const th3 = (t) => ({ bg: new THREE.Color(t.bg), grid1: new THREE.Color(t.grid1), edge: new THREE.Color(t.edge), edgeOp: t.edge_opacity });
 const THEME3D = { light: th3(CFG.theme.light), dark: th3(CFG.theme.dark) };
 const T3 = () => THEME3D[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
 renderer.setClearColor(T3().bg);
@@ -312,7 +315,49 @@ fadeQuad.frustumCulled = false;
 const fadeScene = new THREE.Scene(); fadeScene.add(fadeQuad);
 const fadeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 window.cc = { get camera() { return camera; }, controls, get section() { return section; }, startSectionAt: (...a) => startSectionAt(...a), THREE };   // console / test access
+// metric grid: lines every 10^k mm for a few octaves k around the current zoom. Each octave fades in (linear in
+// log size) over grid.fade_decades, reaching full opacity when one cell is grid.full_at of the window width, and
+// isn't drawn once a cell reaches grid.hide_at of the width. Cell size is measured per pixel (fwidth), so a
+// perspective view fades the fine lines out toward the horizon.
+const GRID_N = 5;
+function makeGrid() {
+  const g = new THREE.PlaneGeometry(1e5, 1e5).rotateX(-Math.PI / 2);      // lies in local XZ, like GridHelper
+  const m = new THREE.ShaderMaterial({
+    uniforms: { col: { value: T3().grid1.clone() }, k0: { value: 0 }, W: { value: 1000 }, fullAt: { value: CFG.grid.full_at },
+                fadeDec: { value: CFG.grid.fade_decades }, hideAt: { value: CFG.grid.hide_at }, lw: { value: CFG.grid.line_px },
+                op: { value: CFG.grid.opacity } },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: "varying vec2 pc; void main(){ pc = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader: `uniform vec3 col; uniform float k0, W, fullAt, fadeDec, hideAt, lw, op; varying vec2 pc;
+      void main(){
+        float a = 0.0;
+        for (int i = 0; i < ${GRID_N}; i++) {
+          float sp = pow(10.0, k0 + float(i));
+          vec2 g = pc / sp, fw = max(fwidth(g), vec2(1e-9));
+          float cell = 1.0 / max(fw.x, fw.y);                       // device px per cell, along the more compressed axis
+          if (cell >= hideAt * W) continue;
+          float f = clamp(log(cell / (fullAt * W)) / log(10.0) / fadeDec + 1.0, 0.0, 1.0);
+          vec2 d = abs(fract(g - 0.5) - 0.5) / fw;                  // px to the nearest line
+          float l = 1.0 - clamp(min(d.x, d.y) - 0.5 * (lw - 1.0), 0.0, 1.0);
+          a = max(a, l * f);
+        }
+        if (a <= 0.0) discard;
+        gl_FragColor = vec4(col, a * op);
+        #include <colorspace_fragment>
+      }` });
+  const mesh = new THREE.Mesh(g, m); mesh.raycast = () => {}; mesh.renderOrder = -1; mesh.frustumCulled = false;
+  return mesh;
+}
+function updateGrid() {
+  if (!grid?.material.uniforms) return;
+  const r = renderer.domElement.getBoundingClientRect(), u = grid.material.uniforms;
+  const wpx = worldPerPx(controls.target);                             // mm per CSS px at the orbit target
+  // smallest octave worth drawing: a cell one fade range below full opacity
+  u.k0.value = Math.floor(Math.log10(Math.max(1e-6, wpx * r.width * CFG.grid.full_at / Math.pow(10, CFG.grid.fade_decades)))) - 1;
+  u.W.value = r.width * renderer.getPixelRatio();                      // fwidth works in device px
+}
 function renderView() {
+  updateGrid();
   renderer.render(scene, camera);
   let w = 0; try { w = section?.fadeW || 0; } catch { return; }      // the loop starts before \`section\` is declared
   if (w <= 0.002) return;
@@ -728,16 +773,25 @@ function splitBodies(geom) {
 
 // ---------- component tree ----------
 function isSel(p) { return selected?.part === p || multi.some((m) => m.part === p); }
+// designs in the Components list fold to one row; they start folded, and the open ones are remembered per folder
+const treeOpen = () => { try { return new Set(JSON.parse(lsGet("treeOpen") || "[]")); } catch { return new Set(); } };
 function renderTree() {
   parts.forEach((p) => p.printArrow && (p.printArrow.visible = isSel(p)));
   const box = $("treelist"); box.innerHTML = "";
+  const open = treeOpen();
   for (const f of files.values()) {
     const g = document.createElement("div"); g.className = "grp";
     const allVis = f.parts.every((p) => p.group.visible);
-    g.innerHTML = `<input type="checkbox" ${allVis ? "checked" : ""}><span title="${f.path}">${fileLabel(f.path)}</span><button class="x" title="Unload">✕</button>`;
+    const isOpen = open.has(f.path) || (selected && f.parts.includes(selected.part));     // a selected part shows
+    g.innerHTML = `<span class="tw" title="${isOpen ? "Fold" : "Unfold"}">${isOpen ? "▾" : "▸"}</span><input type="checkbox" ${allVis ? "checked" : ""}><span title="${f.path}">${fileLabel(f.path)}</span><small class="cnt">${f.parts.length}</small><button class="x" title="Unload">✕</button>`;
     g.querySelector("input").onchange = (e) => { f.parts.forEach((p) => (p.group.visible = e.target.checked)); renderTree(); };
     g.querySelector("button").onclick = () => unload(f.path);
+    const toggle = () => { const o = treeOpen(); if (isOpen) { o.delete(f.path); if (selected && f.parts.includes(selected.part)) select(null); } else o.add(f.path);
+      lsSet("treeOpen", JSON.stringify([...o])); renderTree(); };
+    g.querySelector(".tw").onclick = toggle;
+    g.querySelector("span[title]:not(.tw)").ondblclick = toggle;
     box.appendChild(g);
+    if (!isOpen) continue;
     for (const p of f.parts) {
       const r = document.createElement("div");
       r.className = "part" + (selected && selected.part === p ? " sel" : "");
@@ -1340,7 +1394,7 @@ function fit(list) {
   if (grid) scene.remove(grid);
   const all = new THREE.Box3(); parts.forEach((p) => all.expandByObject(p.mesh));
   const s = Math.pow(10, Math.ceil(Math.log10(all.getSize(new THREE.Vector3()).length() || 100)));
-  grid = new THREE.GridHelper(s, 20, T3().grid1, T3().grid2); grid.rotation.x = Math.PI / 2; grid.position.set(0, 0, all.min.z); scene.add(grid);
+  grid = makeGrid(); grid.rotation.x = Math.PI / 2; grid.position.set(0, 0, all.min.z); scene.add(grid);
   grid.userData.home = { pos: grid.position.clone(), quat: grid.quaternion.clone() };
   grid.userData.size = s;
   grid.userData.centre = all.getCenter(new THREE.Vector3());
@@ -1976,11 +2030,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   const c = T3(); renderer.setClearColor(c.bg);
   scene.traverse((o) => { if (o.userData.modelEdge) { o.material.color.copy(c.edge); o.material.opacity = c.edgeOp; } });
-  if (grid?.userData.size) {                                          // rebuild the grid in the new colours, same place
-    const g = new THREE.GridHelper(grid.userData.size, 20, c.grid1, c.grid2);
-    g.position.copy(grid.position); g.quaternion.copy(grid.quaternion); g.userData = grid.userData;
-    scene.remove(grid); grid.geometry.dispose(); grid = g; scene.add(grid);
-  }
+  if (grid) grid.material.uniforms.col.value.copy(c.grid1);
 }
 $("set_theme").value = localStorage.getItem("theme") || "system";
 $("set_theme").onchange = (e) => { localStorage.setItem("theme", e.target.value); applyTheme(); };

@@ -33,7 +33,8 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
 ## What it does
 
 - **Designs browser:** STEP files under the root, as a foldable tree you can sort by date or name. Assembly parts appear in
-  a Components tree, where you can hide, isolate and unhide them. Your view is kept across reloads.
+  a Components tree, where you can hide, isolate and unhide them. Each design folds to one row (folded at first; the open
+  ones are remembered per folder). Your view is kept across reloads.
 - **Picking:** click a face, edge or corner (it snaps to the nearest one). Shift+click selects several. The panel shows B-rep
   info: type, radius, axis, area and length.
 - **Comments:** click a feature and type a note. A numbered pin marks the spot. Each comment has a reply thread, and replies
@@ -48,6 +49,8 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
   `viewer_notes.json` in the designs folder.
 - **Measure:** point-to-point distance with x/y/z components, minimum plane distance and angles. Shift snaps to feature
   centres.
+- **Grid:** metric, lines every 10ⁿ mm. Each power of ten fades in as you zoom, is solid when a cell is a tenth of the window
+  width, and drops out once a cell is the whole width (`grid` in `config.json`).
 - **Section view:** right-click a flat face. Drag the arrow to move the plane and the disc to move the handle. Cut faces
   are hatched, and the grid follows the plane. Right-click the handle to close it.
 - **Print check:** right-click a flat face › *Set as print bed*. This shows layer lines and highlights overhangs past
@@ -64,7 +67,7 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
   is exported.
 
 Tunable values live in `config.json`: arrow and on-screen control sizes, the section view's cross-fade width
-(`section.fade_deg`, the angle around edge-on over which the two halves blend), pick radii, edge crease angle, camera
+(`section.fade_deg`, the angle around edge-on over which the two halves blend), pick radii, grid fading, edge crease angle, camera
 field of view and damping, print-check overhang angle and layer height, and the light/dark 3D colours. Keys left out use the
 defaults in `index.html`.
 

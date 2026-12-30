@@ -25,6 +25,14 @@
   "edges": {
     "crease_deg": 28
   },
+  "grid": {
+    "full_at": 0.1,
+    "fade_decades": 1,
+    "hide_at": 1.0,
+    "line_px": 1.0,
+    "opacity": 1.0,
+    "_comment": "metric grid, lines every 10^k mm. An octave fades in over fade_decades (log scale), is fully opaque when a cell is full_at of the window width, and is hidden once a cell is hide_at of the width."
+  },
   "camera": {
     "fov": 40,
     "damping": 0.15
@@ -37,14 +45,12 @@
     "light": {
       "bg": "#f4f4f2",
       "grid1": "#c8c8c2",
-      "grid2": "#e2e2dc",
       "edge": "#2b2b28",
       "edge_opacity": 0.55
     },
     "dark": {
       "bg": "#1b1c1e",
       "grid1": "#4a4c52",
-      "grid2": "#303236",
       "edge": "#d8d8d0",
       "edge_opacity": 0.35
     }
