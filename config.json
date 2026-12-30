@@ -19,8 +19,22 @@
   },
   "pick": {
     "vertex_px": 9,
-    "edge_px": 6,
-    "highlight_color": "#ff8c42"
+    "edge_px": 6
+  },
+  "colors": {
+    "pick_face": "#ff8c42",
+    "pick_edge": "#ff6a00",
+    "part_glow": "#1c3d66",
+    "measure_select": "#0ca678",
+    "measure_line": "#d9480f",
+    "callout_light": "#111111",
+    "callout_dark": "#e6e6e0",
+    "constraint_focus": "#ff8c42",
+    "force_arrow": "#d6336c",
+    "print_bed": "#228be6",
+    "overhang": "#e03131",
+    "view_cube_hover": "#1c7ed6",
+    "_comment": "UI colours. measure_select: the picked measurement row and the geometry it uses; pick_*: picked faces / edges and corners; callout_*: dimension lines and arrows per theme"
   },
   "edges": {
     "crease_deg": 28

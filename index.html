@@ -89,13 +89,13 @@
   #measopts { margin:-4px 12px 8px; display:none; }
   #measopts .mo { display:flex; justify-content:space-between; gap:8px; padding:3px 8px; margin:2px 0; border:1px solid var(--line2);
                   border-radius:5px; cursor:pointer; font:12px ui-monospace,Menlo,monospace; }
-  #measopts .mo:hover { border-color:#0ca678; }
-  #measopts .mo.on { background:#0ca678; border-color:#0ca678; color:#fff; }
+  #measopts .mo:hover { border-color:var(--measure-select); }
+  #measopts .mo.on { background:var(--measure-select); border-color:var(--measure-select); color:#fff; }
   #measopts .h { font-size:11px; color:var(--text2); margin:2px 0; }
   .lbl { background:#fff; color:#111; padding:1px 6px; border-radius:3px; font:12px ui-monospace,Menlo,monospace; white-space:nowrap; }
   :root[data-theme="dark"] .lbl { background:#111; color:#fff; }
   .lbl.con { pointer-events:auto; cursor:grab; user-select:none; }
-  .lbl.con.focus { outline:2px solid #ff8c42; outline-offset:1px; }
+  .lbl.con.focus { outline:2px solid var(--constraint-focus); outline-offset:1px; }
   .pin { background:var(--accent); color:#fff; width:20px; height:20px; border-radius:10px; text-align:center; font:600 11px/20px sans-serif; cursor:pointer; }
   .note { margin:0 12px 6px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; cursor:pointer; }
   .note b { color:var(--accent); } .note small { color:var(--muted); display:block; }
@@ -270,7 +270,10 @@ const CFG = {
   arrow: { shaft_radius: 0.028, head_radius: 0.09, head_length: 0.16 },
   section: { fade_deg: 10, handle_px: 90, handle_color: "#7048e8", hatch_px: 9, cap_lighten: 0.25 },
   force: { arrow_px: 70, pick_px: 9 },
-  pick: { vertex_px: 9, edge_px: 6, highlight_color: "#ff8c42" },
+  pick: { vertex_px: 9, edge_px: 6 },
+  colors: { pick_face: "#ff8c42", pick_edge: "#ff6a00", part_glow: "#1c3d66", measure_select: "#0ca678", measure_line: "#d9480f",
+            callout_light: "#111111", callout_dark: "#e6e6e0", constraint_focus: "#ff8c42", force_arrow: "#d6336c",
+            print_bed: "#228be6", overhang: "#e03131", view_cube_hover: "#1c7ed6" },
   edges: { crease_deg: 28 },
   scale: { max_px: 150 },
   constraint: { arrow_px: 12 },
@@ -283,6 +286,9 @@ const CFG = {
 };
 const deepMerge = (a, b) => { for (const [k, v] of Object.entries(b || {})) a[k] = v && typeof v === "object" && !Array.isArray(v) && a[k] && typeof a[k] === "object" ? deepMerge(a[k], v) : v; return a; };
 try { deepMerge(CFG, await (await fetch("/config.json", { cache: "no-store" })).json()); } catch {}
+if (CFG.pick.highlight_color) CFG.colors.pick_face = CFG.pick.highlight_color;            // older config key
+const C = CFG.colors, CH = (k) => new THREE.Color(C[k]).getHex();
+for (const k of ["measure_select", "constraint_focus"]) document.documentElement.style.setProperty("--" + k.replace("_", "-"), C[k]);
 // solid arrow along +y from 0 to len (shaft + cone head), sized from CFG.arrow
 function solidArrow(len, mat, flip = false) {
   const A = CFG.arrow, hl = A.head_length * len, g = new THREE.Group();
@@ -985,18 +991,18 @@ function highlight(h, add = false) {
 }
 function makeHl(h) {
   if (h.kind === "vertex") {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(3.2, 20, 14), new THREE.MeshBasicMaterial({ color: 0xff6a00, depthTest: false }));
+    const m = new THREE.Mesh(new THREE.SphereGeometry(3.2, 20, 14), new THREE.MeshBasicMaterial({ color: C.pick_edge, depthTest: false }));
     m.renderOrder = 11; m.position.copy(h.point); m.userData.dot = true; return m;
   }
   if (h.kind === "edge") {
     const r = renderer.domElement.getBoundingClientRect(), g = new LineGeometry(); g.setPositions(h.edge.pts);
-    const l = new Line2(g, new LineMaterial({ color: 0xff6a00, linewidth: 8, depthTest: false, resolution: new THREE.Vector2(r.width, r.height) }));
+    const l = new Line2(g, new LineMaterial({ color: CH("pick_edge"), linewidth: 8, depthTest: false, resolution: new THREE.Vector2(r.width, r.height) }));
     l.computeLineDistances(); l.renderOrder = 11; return l;
   }
   const tris = faceTris(h), pos = h.part.mesh.geometry.attributes.position, idx = h.part.mesh.geometry.index.array, P = [];
   for (const t of tris) for (let k = 0; k < 3; k++) { const v = idx[3 * t + k]; P.push(pos.getX(v), pos.getY(v), pos.getZ(v)); }
   const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
-  const hl = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: CFG.pick.highlight_color, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthTest: true,
+  const hl = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: C.pick_face, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthTest: true,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
   h.tris = tris;
   return hl;
@@ -1065,7 +1071,7 @@ function selectAdd(h) {
   if (!multi.length && selected?.point) multi = [selected];
   const added = highlight(h, true);
   multi = added ? [...multi, h] : multi.filter((x) => featKey(x) !== featKey(h));
-  parts.forEach((p) => p.mesh.material.emissive.setHex(multi.some((x) => x.part === p) ? 0x1c3d66 : 0));
+  parts.forEach((p) => p.mesh.material.emissive.setHex(multi.some((x) => x.part === p) ? CH("part_glow") : 0));
   selected = multi[multi.length - 1] || null;
   if (!multi.length) { setInfo("Nothing selected."); closeComment(); renderTree(); return; }
   const cnt = {}; multi.forEach((x) => (cnt[x.kind || "face"] = (cnt[x.kind || "face"] || 0) + 1));
@@ -1078,7 +1084,7 @@ function select(h) {
   multi = [];
   parts.forEach((p) => p.mesh.material.emissive.setHex(0x000000));
   selected = h;
-  if (h) { h.part.mesh.material.emissive.setHex(0x1c3d66); if (h.tri !== undefined) highlight(h); else highlight(null);
+  if (h) { h.part.mesh.material.emissive.setHex(CH("part_glow")); if (h.tri !== undefined) highlight(h); else highlight(null);
     setInfo(partDesc(h.part) + (h.point ? `\n\nclicked ${v3(h.point)}\n` + featureDesc(h) : ""));
     if (h.point) openComment(h, false); }
   else { highlight(null); setInfo("Nothing selected."); closeComment(); }
@@ -1087,7 +1093,7 @@ function select(h) {
 
 // ---------- measuring ----------
 const marks = [];
-function dot(p, color = 0xd9480f) {
+function dot(p, color = C.measure_line) {
   const s = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color, depthTest: false }));
   s.renderOrder = 10; s.position.copy(p); s.userData.dot = true; overlay.add(s); marks.push(s); scaleDots(); return s;
 }
@@ -1098,7 +1104,7 @@ function label(text, p) {
   const o = new CSS2DObject(el); o.position.copy(p); overlay.add(o); marks.push(o); return o;
 }
 function line(a, b) {
-  const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0xd9480f, depthTest: false }));
+  const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: C.measure_line, depthTest: false }));
   l.renderOrder = 9; overlay.add(l); marks.push(l);
 }
 let pending = null;
@@ -1232,7 +1238,8 @@ function anglePair(A, B) {             // [angle geom, supplement geom] or null
   return [g, s];
 }
 function measureOptions(A, B) {
-  const out = [], add = (group, key, label, v, unit, geom) => { if (geom && Number.isFinite(v)) out.push({ group, key, label, v, unit, geom }); };
+  const out = [], add = (group, key, label, v, unit, geom) => {
+    if (geom && Number.isFinite(v)) out.push({ group, key, label, v, unit, geom, uses: group.startsWith("A ↔") ? ["A", "B"] : [group[0]] }); };
   const lin = (a, b) => ({ kind: "linear", a: a.clone(), b: b.clone() });
   const single = (F, tag) => {
     const g = `${tag}: ${F.name} (${F.part.name})`;
@@ -1327,8 +1334,16 @@ function measurePick(h) {
   if (first) previewMeas(first);
 }
 function clearMeasPreview() { measPrev.forEach((o) => { overlay.remove(o); if (o.geometry !== arrowGeo) o.geometry?.dispose(); if (o.element) o.element.remove(); }); measPrev = []; }
+// the features a measurement uses glow in the selection colour; the other picked one keeps the pick colour
+function tintPicks(uses) {
+  const on = new Set((uses || []).map((t) => (t === "A" ? measA : measB)).filter(Boolean).map((F) => featKey(F.h)));
+  for (const e of hls) {
+    const col = on.has(e.key) ? C.measure_select : (e.h.kind === "vertex" || e.h.kind === "edge") ? C.pick_edge : C.pick_face;
+    e.obj.traverse((o) => o.material?.color?.set(col));
+  }
+}
 function previewMeas(o) {
-  clearMeasPreview();
+  clearMeasPreview(); tintPicks(o.uses);
   const d = dimDraw(o.geom, defaultCallout(o.geom));
   const el = document.createElement("div"); el.className = "lbl"; el.textContent = valText(o.v, o.unit);
   const lo = new CSS2DObject(el); lo.position.copy(d.lp); overlay.add(lo);
@@ -1446,7 +1461,7 @@ function renderNotes() {
 //   leader {p}: line from the label to p, arrow at p
 // The drawing is a constraint's until its comment is deleted (Clear measures leaves it); drag its label to move it.
 const conObjs = [], conDraw = new Map();
-const calloutCol = () => (document.documentElement.dataset.theme === "dark" ? 0xe6e6e0 : 0x111111);
+const calloutCol = () => CH(document.documentElement.dataset.theme === "dark" ? "callout_dark" : "callout_light");
 const valText = (v, unit) => `${fmt(v)}${unit === "°" ? "°" : " " + unit}`;
 const arrowGeo = new THREE.ConeGeometry(0.22, 1, 16).translate(0, -0.5, 0);      // unit length, tip at the origin, along +y
 function arrowHead(out, p, dir) {    // tip at p pointing along dir; constraint.arrow_px long on screen (rescaled by scaleDots)
@@ -1804,7 +1819,7 @@ const faceMats = FACES.map(([txt, rot]) => {
 });
 const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), faceMats); cubeScene.add(cube);
 cube.add(new THREE.LineSegments(new THREE.EdgesGeometry(cube.geometry), new THREE.LineBasicMaterial({ color: 0x55606b })));
-const cubeHL = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x1c7ed6, transparent: true, opacity: 0.35, depthTest: false }));
+const cubeHL = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: C.view_cube_hover, transparent: true, opacity: 0.35, depthTest: false }));
 cubeHL.visible = false; cubeScene.add(cubeHL);
 // x / y / z axes along the three cube edges from the (-,-,-) corner, labelled at their ends
 function axisLabel(t, color) {
@@ -2178,7 +2193,7 @@ function drawForces() {
     const v = new THREE.Vector3(...f.vec), mag = v.length(); if (mag < 1e-9) return;
     const dir = v.clone().normalize(), tip = new THREE.Vector3(...f.point);
     // UI arrow: fixed size on screen (force_arrow_px), tip at the point of application, rescaled every frame
-    const a = new THREE.Group(), body = solidArrow(1, new THREE.MeshBasicMaterial({ color: 0xd6336c, depthTest: false }));
+    const a = new THREE.Group(), body = solidArrow(1, new THREE.MeshBasicMaterial({ color: C.force_arrow, depthTest: false }));
     body.position.y = -1; a.add(body);
     a.position.copy(tip); a.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
     a.traverse((x) => { x.renderOrder = 30; x.userData.force = i; }); a.userData.ui = { tip, dir }; a.userData.fi = i;
@@ -2457,11 +2472,11 @@ function buildPrint(p) {
   if (!p.print) return;
   const st = p.print, g = new THREE.Group();
   g.add(new THREE.Mesh(p.mesh.geometry, layerMaterial(st.up, st.p0)));
-  if (st.bed.length) g.add(trisMesh(p, st.bed, 0x228be6, 0.55, -2));
-  if (st.over.length) g.add(trisMesh(p, st.over, 0xe03131, 0.7, -3));
+  if (st.bed.length) g.add(trisMesh(p, st.bed, CH("print_bed"), 0.55, -2));
+  if (st.over.length) g.add(trisMesh(p, st.over, CH("overhang"), 0.7, -3));
   const bb = new THREE.Box3().setFromObject(p.mesh), L = bb.getSize(new THREE.Vector3()).length() * 0.35;
   const c = bb.getCenter(new THREE.Vector3()), base = c.clone().addScaledVector(st.up, -c.clone().sub(st.p0).dot(st.up));
-  const arr = new THREE.ArrowHelper(st.up, base, L, 0x228be6, L * 0.18, L * 0.09);
+  const arr = new THREE.ArrowHelper(st.up, base, L, CH("print_bed"), L * 0.18, L * 0.09);
   arr.traverse((o) => { if (o.material) { o.material.depthTest = false; o.renderOrder = 8; } });
   p.printArrow = arr; arr.visible = isSel(p); g.add(arr);
   g.visible = printChk; p.printObj = g; p.group.add(g);
