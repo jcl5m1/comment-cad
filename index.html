@@ -1477,9 +1477,10 @@ function dimDraw(g0, c) {            // -> {objs, lp: label position}
     const t = w.dot(u); if (Math.abs(t) > L / 2) mk([t > 0 ? b2 : a2, c]);
   } else if (g.kind === "angle") {
     const o = g.o, d1 = g.d1.clone().normalize(), n = g.n.clone().normalize(), th = THREE.MathUtils.degToRad(g.th);
-    const R = Math.max(1e-6, c.distanceTo(o)), at = (t) => d1.clone().applyAxisAngle(n, t);
+    const cp = c.clone().addScaledVector(n, -n.dot(c.clone().sub(o)));        // everything stays in the angle's plane
+    const R = Math.max(1e-6, cp.distanceTo(o)), at = (t) => d1.clone().applyAxisAngle(n, t);
     const pts = []; for (let i = 0; i <= 64; i++) pts.push(o.clone().addScaledVector(at((th * i) / 64), R));
-    mk(pts); mk([o, o.clone().addScaledVector(d1, R * 1.15)]); mk([o, o.clone().addScaledVector(at(th), R * 1.15)]);
+    mk([o, ...pts, o]);                                       // pie-slice outline: radius, arc, radius
     const tan = (t) => n.clone().cross(at(t));                // direction of increasing t
     arrowHead(out, pts[0], tan(0).negate()); arrowHead(out, pts[64], tan(th));
     lp = o.clone().addScaledVector(at(th / 2), R);
@@ -1513,8 +1514,10 @@ function startConDrag(ev, d) {
   const x0 = ev.clientX, y0 = ev.clientY, el = d.label.element; let moved = false;
   // drag plane: the principal plane (normal x, y or z) most facing the view, through the label
   const vd = camera.getWorldDirection(new THREE.Vector3()), axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
-  const nrm = axes.reduce((m, q) => (Math.abs(q.dot(vd)) > Math.abs(m.dot(vd)) ? q : m));
-  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, d.label.position);
+  let nrm = axes.reduce((m, q) => (Math.abs(q.dot(vd)) > Math.abs(m.dot(vd)) ? q : m)), through = d.label.position;
+  const gv = geomV(d.g);
+  if (gv.kind === "angle" && Math.abs(gv.n.clone().normalize().dot(vd)) > 0.2) { nrm = gv.n.clone().normalize(); through = gv.o; }   // angles drag in their own plane
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, through);
   const rc = new THREE.Raycaster(), hit = new THREE.Vector3();
   controls.enabled = false; el.style.cursor = "grabbing";
   const move = (e) => {
