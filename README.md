@@ -17,6 +17,19 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 `--port` (or `VIEWER_PORT`) changes the port. `COMMENT_CAD_ROOT` can set the designs folder instead of `--root`.
 
+### One-click launch with a background reviewer
+
+`launch.sh <project dir> [state folder, default out] [port, default 8765]` starts the server if it isn't running. It also
+starts a background Claude Code session (`claude --bg`, auto mode) that follows [REVIEWER.md](REVIEWER.md), unless one is
+already active for that project, and then opens the page. The server uses `<project>/.venv/bin/python` (set `CC_PYTHON` to
+change it). On macOS you can wrap it in a desktop app:
+
+```bash
+osacompile -o ~/Desktop/CommentCAD.app -e 'do shell script "/path/to/comment-cad/launch.sh /path/to/project > /dev/null 2>&1 &"'
+```
+
+Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <id>`.
+
 ## What it does
 
 - **Designs browser:** STEP files under the root, as a foldable tree you can sort by date or name. Assembly parts appear in
