@@ -92,9 +92,10 @@
   #measopts .mo:hover { border-color:#0ca678; }
   #measopts .mo.on { background:#0ca678; border-color:#0ca678; color:#fff; }
   #measopts .h { font-size:11px; color:var(--text2); margin:2px 0; }
-  .lbl.con { background:#0ca678; pointer-events:auto; cursor:grab; user-select:none; }
-  .lbl.con.focus { outline:2px solid #ff8c42; }
-  .lbl { background:rgba(34,34,31,.85); color:#fff; padding:2px 6px; border-radius:4px; font:12px ui-monospace,Menlo,monospace; white-space:nowrap; }
+  .lbl { background:#fff; color:#111; border:1px solid #111; padding:1px 6px; border-radius:3px; font:12px ui-monospace,Menlo,monospace; white-space:nowrap; }
+  :root[data-theme="dark"] .lbl { background:#111; color:#fff; border-color:#fff; }
+  .lbl.con { pointer-events:auto; cursor:grab; user-select:none; }
+  .lbl.con.focus { outline:2px solid #ff8c42; outline-offset:1px; }
   .pin { background:var(--accent); color:#fff; width:20px; height:20px; border-radius:10px; text-align:center; font:600 11px/20px sans-serif; cursor:pointer; }
   .note { margin:0 12px 6px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; cursor:pointer; }
   .note b { color:var(--accent); } .note small { color:var(--muted); display:block; }
@@ -273,6 +274,7 @@ const CFG = {
   pick: { vertex_px: 9, edge_px: 6, highlight_color: "#ff8c42" },
   edges: { crease_deg: 28 },
   scale: { max_px: 150 },
+  constraint: { arrow_px: 12 },
   grid: { full_at: 0.1, fade_decades: 1, hide_at: 1.0, line_px: 1.0, opacity: 1.0 },
   camera: { fov: 40, damping: 0.15 },
   print: { overhang_deg: 50, layer_h: 0.2 },
@@ -1090,7 +1092,7 @@ function dot(p, color = 0xd9480f) {
   const s = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color, depthTest: false }));
   s.renderOrder = 10; s.position.copy(p); s.userData.dot = true; overlay.add(s); marks.push(s); scaleDots(); return s;
 }
-function scaleDots() { const d = (camera === ortho ? (2 * orthoH / ortho.zoom) / 250 : camera.position.distanceTo(controls.target) / 250); overlay.children.forEach((o) => o.userData.dot && o.scale.setScalar(d)); }
+function scaleDots() { const d = (camera === ortho ? (2 * orthoH / ortho.zoom) / 250 : camera.position.distanceTo(controls.target) / 250); overlay.children.forEach((o) => { if (o.userData.dot) o.scale.setScalar(d); else if (o.userData.arrowPx) o.scale.setScalar(o.userData.arrowPx * worldPerPx(o.position)); }); }
 controls.addEventListener("change", scaleDots);
 function label(text, p) {
   const el = document.createElement("div"); el.className = "lbl"; el.textContent = text;
@@ -1267,8 +1269,8 @@ const calloutCol = () => (document.documentElement.dataset.theme === "dark" ? 0x
 const valText = (v, unit) => `${fmt(v)}${unit === "°" ? "°" : " " + unit}`;
 function conLines(n, c) {           // line objects for constraint n with its label at c
   const k = n.constraint, a = new THREE.Vector3(...k.from), b = new THREE.Vector3(...k.to), out = [];
-  const mk = (pts, color) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false }));
-    l.renderOrder = 9; overlay.add(l); out.push(l); };
+  const mk = (pts, color) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
+    l.renderOrder = 9; overlay.add(l); out.push(l); };          // transparent: drawn after (over) see-through parts
   mk([a, b], 0x0ca678);
   const mid = a.clone().add(b).multiplyScalar(0.5), ab = b.clone().sub(a), L = ab.length();
   if (k.unit === "°" || L < 1e-9) { if (c.distanceTo(mid) > 1e-6) mk([mid, c], calloutCol()); return out; }
@@ -1276,12 +1278,20 @@ function conLines(n, c) {           // line objects for constraint n with its la
   const a2 = a.clone().add(off), b2 = b.clone().add(off);
   if (off.length() > 1e-6) { mk([a, a2], calloutCol()); mk([b, b2], calloutCol()); }
   mk([a2, b2], calloutCol());
+  arrowHead(out, a2, u.clone().negate()); arrowHead(out, b2, u);           // arrows at the ends, pointing at the extension lines
   const t = w.dot(u);                                     // label beyond the ends: extend the dimension line to it
   if (Math.abs(t) > L / 2) mk([t > 0 ? b2 : a2, c], calloutCol());
   return out;
 }
+// arrowhead with its tip at p pointing along dir; constraint.arrow_px long on screen (rescaled by scaleDots)
+const arrowGeo = new THREE.ConeGeometry(0.22, 1, 16).translate(0, -0.5, 0);      // unit length, tip at the origin, along +y
+function arrowHead(out, p, dir) {
+  const m = new THREE.Mesh(arrowGeo, new THREE.MeshBasicMaterial({ color: calloutCol(), depthTest: false, transparent: true }));
+  m.position.copy(p); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  m.renderOrder = 10; m.userData.arrowPx = CFG.constraint.arrow_px; overlay.add(m); out.push(m); scaleDots();
+}
 function drawConstraints(num) {
-  conObjs.forEach((o) => { overlay.remove(o); o.geometry?.dispose(); if (o.element) o.element.remove(); }); conObjs.length = 0; conDraw.clear();
+  conObjs.forEach((o) => { overlay.remove(o); if (o.geometry !== arrowGeo) o.geometry?.dispose(); if (o.element) o.element.remove(); }); conObjs.length = 0; conDraw.clear();
   for (const n of notes) {
     if (n.kind !== "constraint" || !n.constraint || !files.has(n.file)) continue;
     const k = n.constraint, a = new THREE.Vector3(...k.from), b = new THREE.Vector3(...k.to);
@@ -1314,7 +1324,7 @@ function startConDrag(ev, d) {
     rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
     if (!rc.ray.intersectPlane(plane, hit)) return;
     d.label.position.copy(hit);
-    d.lines.forEach((l) => { overlay.remove(l); l.geometry.dispose(); const k = conObjs.indexOf(l); if (k >= 0) conObjs.splice(k, 1); });
+    d.lines.forEach((l) => { overlay.remove(l); if (l.geometry !== arrowGeo) l.geometry.dispose(); const k = conObjs.indexOf(l); if (k >= 0) conObjs.splice(k, 1); });
     d.lines = conLines(d.n, hit); conObjs.push(...d.lines);
   };
   const up = async () => {

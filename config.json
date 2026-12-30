@@ -29,6 +29,10 @@
     "max_px": 150,
     "_comment": "ruler under the view cube: the largest 10^k mm that is at most max_px on screen"
   },
+  "constraint": {
+    "arrow_px": 12,
+    "_comment": "arrowheads at the ends of a constraint's dimension line, length on screen"
+  },
   "grid": {
     "full_at": 0.1,
     "fade_decades": 1,
