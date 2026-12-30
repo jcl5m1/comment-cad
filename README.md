@@ -47,11 +47,13 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
   updates the designs and replies in the threads. It posts progress with
   `server.py --review working | log "msg" | done "summary"`, and the page reloads when the review is done. Comments are stored in
   `viewer_notes.json` in the designs folder.
-- **Measure:** point-to-point distance with x/y/z components, minimum plane distance and angles. Shift snaps to feature
-  centres. Click one of the results (length, Δx/Δy/Δz, plane distance, angle) and *Add constraint* to keep it: it's added to
-  the comments for the agent to respect, and stays drawn after *Clear measures*
-  as a dimension callout: drag its label (on the principal plane facing the view) and black extension lines follow.
-  Right-click the label to delete it.
+- **Measure:** click a corner, edge or face (A) and optionally a second one (B; further clicks replace B, clicking A again
+  drops it). Every measurement the selection allows is listed: positions, lengths, radius/diameter, circumference or arc
+  length and sweep, areas, cone angle, and between the two: min/max distance, point and centre distances with Δx/Δy/Δz,
+  perpendicular distance to a plane, distance to an axis, axis-to-axis, gap between cylinders or planes, and angles
+  (face-face dihedral, line-line, line-face). Click one to draw it as a dimension (linear with arrows, angle arc, radius or
+  leader); *Add constraint* keeps it in the comments for the agent to respect and in the drawing after *Clear measures*.
+  Drag a constraint's label to move its callout (on the principal plane facing the view); right-click it to delete it.
 - **Grid:** metric, lines every 10ⁿ mm. Each power of ten fades in as you zoom, is solid when a cell is a tenth of the window
   width, and drops out once a cell is the whole width (`grid` in `config.json`). A ruler under the view cube shows the current scale:
   the largest power of ten that fits in 150 px, at its true length with tenth ticks (`scale.max_px`).

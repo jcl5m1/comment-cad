@@ -215,9 +215,8 @@
     <div id="toolbar">
       <span id="modes">
         <button data-mode="select" class="on" title="Select (1): click a face, edge or corner to see its details; Shift+click adds to the selection">Select</button>
-        <button data-mode="measure" title="Distance (2): click two points; shows the distance with x/y/z parts (Shift snaps to feature centres)">Distance</button>
-        <button data-mode="angle" title="Angle (3): click two faces or edges to measure the angle between them">Angle</button>
-        <button data-mode="note" title="Comment (4): click a feature to attach a comment for Claude">Comment</button>
+        <button data-mode="measure" title="Measure (2): click a corner, edge or face, and optionally a second one; every measurement they allow is listed (lengths, radii, areas, distances, angles…). Click one to show it; Add constraint keeps it.">Measure</button>
+        <button data-mode="note" title="Comment (3): click a feature to attach a comment for Claude">Comment</button>
       </span>
       <span class="sep"></span>
       
@@ -1115,61 +1114,252 @@ function leg(a, b, color) {
     new THREE.LineDashedMaterial({ color, dashSize: 1, gapSize: 0.6, depthTest: false, scale: 1 / Math.max(0.05, camera.position.distanceTo(controls.target) / 250) }));
   l.computeLineDistances(); l.renderOrder = 9; overlay.add(l); marks.push(l);
 }
-function measureClick(h, snap) {
-  const p = snap ? featureCenter(h) : h.point;
-  if (!pending) { const i0 = marks.length; pending = { h, p, i0, dot: dot(p) }; setInfo(`Point A ${v3(p)}${snap ? " (feature centre)" : ""}\n${featureDesc(h)}\n\nClick point B.`); return; }
-  const a = pending.p, d = p.clone().sub(a), i0 = pending.i0;
-  dot(p); line(a, p); label(`${fmt(d.length())} mm`, a.clone().add(p).multiplyScalar(0.5));
-  // component legs: x (red), then y (green), then z (blue)
-  const ax = new THREE.Vector3(p.x, a.y, a.z), axy = new THREE.Vector3(p.x, p.y, a.z);
-  leg(a, ax, 0xe03131); leg(ax, axy, 0x2f9e44); leg(axy, p, 0x1c7ed6);
-  // the values (each with the segment that shows it); the picker below the info lists them
-  const pa = planeOf(pending.h), pb = planeOf(h);
-  const opts = [{ key: "length", label: "length", v: d.length(), from: a, to: p },
-    { key: "dx", label: "Δx", v: d.x, from: a, to: ax }, { key: "dy", label: "Δy", v: d.y, from: ax, to: axy }, { key: "dz", label: "Δz", v: d.z, from: axy, to: p }];
-  if (pa) { const sd = p.clone().sub(pa.p0).dot(pa.n); opts.push({ key: "plane_a", label: "B ⟂ plane of A", v: Math.abs(sd), from: p.clone().addScaledVector(pa.n, -sd), to: p }); }
-  if (pb) { const sd = a.clone().sub(pb.p0).dot(pb.n); opts.push({ key: "plane_b", label: "A ⟂ plane of B", v: Math.abs(sd), from: a, to: a.clone().addScaledVector(pb.n, -sd) }); }
-  const par = pa && pb && Math.abs(pa.n.dot(pb.n)) > 0.9999;
-  setInfo(`A ${v3(a)}  ${pending.h.part.name}\nB ${v3(p)}  ${h.part.name}` +
-    (pa && pb ? (par ? "\nparallel faces" : `\nfaces ${fmt(THREE.MathUtils.radToDeg(pa.n.angleTo(pb.n)), 2)}° apart`) : !pa && !pb ? "\nno plane distance (neither face is planar)" : ""));
-  showMeasOpts({ unit: "mm", ha: pending.h, hb: h, objs: marks.slice(i0), opts: opts.filter((o) => o.key === "length" || o.key.startsWith("plane") || Math.abs(o.v) > 1e-6) });
-  pending = null;
+// ---------- measure: pick one or two features (vertex / edge / face); every measurement they allow is listed. The
+// picked one is drawn as a dimension and can be added as a constraint. Click 1 = A, click 2 = B, more clicks replace B;
+// clicking A again drops it (B becomes A).
+let measA = null, measB = null, measPrev = [], measOpts = [];
+const V = (a) => (a && a.isVector3 ? a.clone() : new THREE.Vector3(...a));
+const r3 = (v) => v.toArray().map((x) => +x.toFixed(3));
+function featOf(h) {
+  const f = { h, kind: h.kind || "face", part: h.part, point: h.point.clone() }, P = [], S = [], T = [];
+  if (f.kind === "vertex") { f.name = "corner"; P.push(h.point.clone()); f.center = h.point.clone(); }
+  else if (f.kind === "edge") {
+    const e = h.edge, pts = []; for (let i = 0; i < e.pts.length; i += 3) pts.push(new THREE.Vector3(e.pts[i], e.pts[i + 1], e.pts[i + 2]));
+    P.push(...pts); for (let i = 1; i < pts.length; i++) S.push([pts[i - 1], pts[i]]);
+    f.length = e.length; f.a = pts[0]; f.b = pts[pts.length - 1]; f.mid = pts[Math.floor(pts.length / 2)];
+    if (e.type === "CIRCLE") {
+      f.name = "circle edge"; f.circle = { c: V(e.center), n: e.normal ? V(e.normal).normalize() : null, r: e.radius }; f.center = f.circle.c.clone();
+      if (f.circle.n) f.line = { p: f.circle.c.clone(), d: f.circle.n.clone(), c: f.circle.c.clone(), axis: true };
+      f.full = Math.abs(e.length - 2 * Math.PI * e.radius) < 1e-3 * Math.max(1, e.length);
+    } else if (e.type === "LINE" || e.type === "segment") {
+      f.name = "straight edge"; f.center = f.a.clone().lerp(f.b, 0.5); f.line = { p: f.a.clone(), d: f.b.clone().sub(f.a).normalize(), c: f.center.clone() };
+    } else { f.name = `${String(e.type).toLowerCase()} edge`; f.center = f.mid.clone(); }
+  } else {
+    const tris = h.tris || faceTris(h), pos = h.part.mesh.geometry.attributes.position, idx = h.part.mesh.geometry.index.array, seen = new Set();
+    for (const t of tris) {
+      const vi = [0, 1, 2].map((k) => idx[3 * t + k]), vs = vi.map((i) => new THREE.Vector3().fromBufferAttribute(pos, i));
+      T.push(new THREE.Triangle(...vs)); vi.forEach((i, k) => { if (!seen.has(i)) { seen.add(i); P.push(vs[k]); } });
+    }
+    const fc = h.face, st = regionStats(h.part, tris), type = fc?.type || (planeOf(h) ? "PLANE" : "surface");
+    f.type = type; f.name = `${type.toLowerCase()} face`; f.area = fc?.area ?? st.area; f.center = fc?.center ? V(fc.center) : st.center;
+    if (type === "PLANE") f.plane = { p: f.center.clone(), n: (fc?.normal ? V(fc.normal) : st.normal).normalize() };
+    if (fc?.axis) f.line = { p: V(fc.axis_point || fc.center), d: V(fc.axis).normalize(), c: V(fc.axis_point || fc.center), axis: true };
+    if (fc?.radius !== undefined) f.r = fc.radius;
+    if (fc?.half_angle_deg !== undefined) f.half = fc.half_angle_deg;
+  }
+  f.P = P; f.S = S; f.T = T;
+  return f;
 }
-// measurement results you can pick: the picked one is drawn alone in the view and becomes a constraint draft
-let measSel = null;
-function dropObjs(objs) {
-  for (const o of objs || []) { overlay.remove(o); o.geometry?.dispose(); if (o.element) o.element.remove(); const k = marks.indexOf(o); if (k >= 0) marks.splice(k, 1); }
+const keyPoint = (f) => (f.circle ? f.circle.c.clone() : f.kind === "vertex" ? f.point.clone() : f.point.clone());
+const footOnLine = (q, L) => L.p.clone().addScaledVector(L.d, q.clone().sub(L.p).dot(L.d));
+function wppAt(p) { return worldPerPx(p); }
+function leaderFrom(p) {             // default label spot for a leader: up and right of p on screen
+  const w = wppAt(p) * 40, cam = camera.matrixWorld, right = new THREE.Vector3().setFromMatrixColumn(cam, 0), up = new THREE.Vector3().setFromMatrixColumn(cam, 1);
+  return p.clone().addScaledVector(right, w).addScaledVector(up, w);
 }
-function showMeasOpts(m) {
-  const box = $("measopts"); box.innerHTML = ""; box.style.display = m ? "block" : "none"; measSel = m;
-  if (!m) return;
-  box.innerHTML = `<div class="h">Click a value to show it and keep it as a constraint:</div>`;
-  m.opts.forEach((o) => {
-    const r = document.createElement("div"); r.className = "mo";
-    r.title = `Show ${o.label} in the view and draft it as a constraint (Add constraint keeps it in the comments and in the drawing)`;
-    r.innerHTML = `<span>${escapeHtml(o.label)}</span><span>${fmt(o.v, 3)} ${m.unit}</span>`;
-    r.onclick = () => {
-      box.querySelectorAll(".mo").forEach((x) => x.classList.toggle("on", x === r));
-      dropObjs(m.objs);                                                    // redraw the measurement as just this value
-      const i0 = marks.length, col = m.unit === "°" ? 0x1c7ed6 : 0xd9480f;
-      dot(o.from, col); dot(o.to, col); line(o.from, o.to);
-      label(valText(o.v, m.unit), o.from.clone().add(o.to).multiplyScalar(0.5));
-      m.objs = marks.slice(i0);
-      openConstraint(m, o);
-    };
+// closest pair of points between two features (vertex↔primitive both ways, plus segment↔segment)
+function closestPair(A, B) {
+  let best = { d: Infinity, a: null, b: null };
+  const q = new THREE.Vector3(), seg = new THREE.Line3();
+  const consider = (pa, pb) => { const d = pa.distanceTo(pb); if (d < best.d) best = { d, a: pa.clone(), b: pb.clone() }; };
+  const sample = (arr, cap) => (arr.length <= cap ? arr : arr.filter((_, i) => i % Math.ceil(arr.length / cap) === 0));
+  const toPrims = (pts, F, flip) => {
+    for (const p of pts) {
+      if (F.T.length) for (const t of F.T) { t.closestPointToPoint(p, q); flip ? consider(q, p) : consider(p, q); }
+      else if (F.S.length) for (const [s0, s1] of F.S) { seg.set(s0, s1); seg.closestPointToPoint(p, true, q); flip ? consider(q, p) : consider(p, q); }
+      else for (const r of F.P) flip ? consider(r, p) : consider(p, r);
+    }
+  };
+  const cap = (F) => Math.max(50, Math.floor(1.5e6 / Math.max(1, F.T.length || F.S.length || F.P.length)));
+  toPrims(sample(A.P, cap(B)), B, false); toPrims(sample(B.P, cap(A)), A, true);
+  if (A.S.length && B.S.length) for (const [a0, a1] of A.S) for (const [b0, b1] of B.S) { const r = segSeg(a0, a1, b0, b1); consider(r[0], r[1]); }
+  return best;
+}
+function segSeg(p1, q1, p2, q2) {        // closest points between segments p1q1 and p2q2
+  const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2), a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
+  let s, t; const c = d1.dot(r), b = d1.dot(d2), den = a * e - b * b;
+  if (a < 1e-12 && e < 1e-12) return [p1.clone(), p2.clone()];
+  if (a < 1e-12) { s = 0; t = THREE.MathUtils.clamp(f / e, 0, 1); }
+  else if (e < 1e-12) { t = 0; s = THREE.MathUtils.clamp(-c / a, 0, 1); }
+  else { s = den > 1e-12 ? THREE.MathUtils.clamp((b * f - c * e) / den, 0, 1) : 0; t = (b * s + f) / e;
+    if (t < 0) { t = 0; s = THREE.MathUtils.clamp(-c / a, 0, 1); } else if (t > 1) { t = 1; s = THREE.MathUtils.clamp((b - c) / a, 0, 1); } }
+  return [p1.clone().addScaledVector(d1, s), p2.clone().addScaledVector(d2, t)];
+}
+function farthestPair(A, B) {
+  const sample = (arr) => (arr.length <= 1500 ? arr : arr.filter((_, i) => i % Math.ceil(arr.length / 1500) === 0));
+  let best = { d: -1 }; for (const a of sample(A.P)) for (const b of sample(B.P)) { const d = a.distanceToSquared(b); if (d > best.d) best = { d, a, b }; }
+  return { d: Math.sqrt(best.d), a: best.a.clone(), b: best.b.clone() };
+}
+// angle geometry {o, d1, n, th, r}: arc from d1 rotating about n by th degrees, radius r
+function angGeom(o, d1, d2, cA, cB) {
+  d1 = d1.clone().normalize(); d2 = d2.clone().normalize();
+  const n = d1.clone().cross(d2); if (n.length() < 1e-6) return null; n.normalize();
+  const th = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(d1.dot(d2), -1, 1)));
+  const ref = Math.min(cA.distanceTo(o), cB.distanceTo(o)) || 10, w = wppAt(o);
+  const r = THREE.MathUtils.clamp(0.4 * ref, 45 * w, 160 * w);
+  return { kind: "angle", o, d1, n, th, r };
+}
+const dirToward = (d, o, c) => { const s = d.dot(c.clone().sub(o)); return s < 0 ? d.clone().negate() : d.clone(); };
+function anglePair(A, B) {             // [angle geom, supplement geom] or null
+  const cA = A.center, cB = B.center;
+  let o, dA, dB;
+  if (A.plane && B.plane) {
+    const nA = A.plane.n, nB = B.plane.n, L = nA.clone().cross(nB), L2 = L.lengthSq(); if (L2 < 1e-8) return null;
+    const hA = nA.dot(A.plane.p), hB = nB.dot(B.plane.p);
+    const p0 = nB.clone().cross(L).multiplyScalar(hA).add(L.clone().cross(nA).multiplyScalar(hB)).divideScalar(L2), Lh = L.clone().normalize();
+    const M = cA.clone().add(cB).multiplyScalar(0.5); o = p0.clone().addScaledVector(Lh, Lh.dot(M.clone().sub(p0)));
+    const inPlane = (c) => { const v = c.clone().sub(o); return v.addScaledVector(Lh, -v.dot(Lh)); };
+    dA = inPlane(cA); dB = inPlane(cB); if (dA.length() < 1e-6 || dB.length() < 1e-6) return null;
+  } else if (A.line && B.line) {
+    const a = A.line, b = B.line, w0 = a.p.clone().sub(b.p), bb = a.d.dot(b.d), d = a.d.dot(w0), e = b.d.dot(w0), den = 1 - bb * bb;
+    if (den < 1e-8) return null;
+    const s = (bb * e - d) / den, t = (e - bb * d) / den;
+    o = a.p.clone().addScaledVector(a.d, s).add(b.p.clone().addScaledVector(b.d, t)).multiplyScalar(0.5);
+    dA = dirToward(a.d, o, a.c); dB = dirToward(b.d, o, b.c);
+  } else {
+    const Pf = A.plane ? A : B.plane ? B : null, Lf = A.line ? A : B.line ? B : null; if (!Pf || !Lf || Pf === Lf) return null;
+    const n = Pf.plane.n, L = Lf.line, den = L.d.dot(n); if (Math.abs(den) < 1e-6) return null;
+    o = L.p.clone().addScaledVector(L.d, n.dot(Pf.plane.p.clone().sub(L.p)) / den);
+    const dl = dirToward(L.d, o, L.c); let dp = dl.clone().addScaledVector(n, -dl.dot(n));
+    if (dp.length() < 1e-6) {                                       // line ⟂ plane (90°): show it toward the face
+      dp = Pf.center.clone().sub(o); dp.addScaledVector(n, -dp.dot(n));
+      if (dp.length() < 1e-6) dp = new THREE.Vector3(1, 0, 0).cross(n).length() > 0.1 ? new THREE.Vector3(1, 0, 0).cross(n) : new THREE.Vector3(0, 1, 0).cross(n);
+    }
+    [dA, dB] = Lf === A ? [dl, dp] : [dp, dl];
+  }
+  const g = angGeom(o, dA, dB, cA, cB); if (!g) return null;
+  const s = angGeom(o, dA, dB.clone().negate(), cA, cB);
+  return [g, s];
+}
+function measureOptions(A, B) {
+  const out = [], add = (group, key, label, v, unit, geom) => { if (geom && Number.isFinite(v)) out.push({ group, key, label, v, unit, geom }); };
+  const lin = (a, b) => ({ kind: "linear", a: a.clone(), b: b.clone() });
+  const single = (F, tag) => {
+    const g = `${tag}: ${F.name} (${F.part.name})`;
+    if (F.kind === "vertex") ["x", "y", "z"].forEach((ax) => add(g, ax, `${ax} position`, F.point[ax], "mm", { kind: "leader", p: F.point.clone() }));
+    if (F.kind === "edge") {
+      if (F.line && !F.circle) add(g, "length", "length", F.length, "mm", lin(F.a, F.b));
+      if (F.circle) {
+        const c = F.circle.c, p = F.mid.clone(), u = p.clone().sub(c).normalize(), r = F.circle.r;
+        add(g, "radius", "radius", r, "mm", { kind: "radius", c: c.clone(), p: c.clone().addScaledVector(u, r) });
+        add(g, "diameter", "diameter", 2 * r, "mm", lin(c.clone().addScaledVector(u, -r), c.clone().addScaledVector(u, r)));
+        add(g, F.full ? "circumference" : "arc_length", F.full ? "circumference" : "arc length", F.length, "mm", { kind: "leader", p: p.clone() });
+        if (!F.full && F.circle.n) {
+          const d1 = F.a.clone().sub(c).normalize(), th = THREE.MathUtils.radToDeg(F.length / r);
+          let n = F.circle.n.clone(); const at = (nn, t) => d1.clone().applyAxisAngle(nn, THREE.MathUtils.degToRad(t));
+          if (at(n, th / 2).distanceTo(F.mid.clone().sub(c).normalize()) > at(n.clone().negate(), th / 2).distanceTo(F.mid.clone().sub(c).normalize())) n.negate();
+          add(g, "sweep", "sweep angle", th, "°", { kind: "angle", o: c.clone(), d1, n, th, r: r * 1.25 });
+        }
+        add(g, "centre_x", "centre x", c.x, "mm", { kind: "leader", p: c.clone() });
+        add(g, "centre_y", "centre y", c.y, "mm", { kind: "leader", p: c.clone() });
+        add(g, "centre_z", "centre z", c.z, "mm", { kind: "leader", p: c.clone() });
+      }
+      if (!F.line && !F.circle) add(g, "length", "length", F.length, "mm", { kind: "leader", p: F.mid.clone() });
+    }
+    if (F.kind === "face") {
+      add(g, "area", "area", F.area, "mm²", { kind: "leader", p: F.point.clone() });
+      if (F.r !== undefined && F.line) {
+        const c = footOnLine(F.point, F.line), u = F.point.clone().sub(c).normalize();
+        if (u.length() > 0.5) {
+          add(g, "radius", "radius", F.r, "mm", { kind: "radius", c: c.clone(), p: c.clone().addScaledVector(u, F.r) });
+          add(g, "diameter", "diameter", 2 * F.r, "mm", lin(c.clone().addScaledVector(u, -F.r), c.clone().addScaledVector(u, F.r)));
+        }
+      } else if (F.r !== undefined) add(g, "radius", "radius", F.r, "mm", { kind: "leader", p: F.point.clone() });
+      if (F.half !== undefined) add(g, "half_angle", "cone half-angle", F.half, "°", { kind: "leader", p: F.point.clone() });
+      if (F.plane) ["x", "y", "z"].forEach((ax) => { if (Math.abs(Math.abs(F.plane.n[ax]) - 1) < 1e-6) add(g, `plane_${ax}`, `plane at ${ax}`, F.plane.p[ax], "mm", { kind: "leader", p: F.point.clone() }); });
+    }
+  };
+  if (A && B) {
+    const g = "A ↔ B";
+    const pA = keyPoint(A), pB = keyPoint(B), d = pB.clone().sub(pA), centres = !!(A.circle || B.circle);
+    const mn = closestPair(A, B);
+    if (mn.a && mn.d > 1e-6) add(g, "min", "min distance", mn.d, "mm", lin(mn.a, mn.b));
+    if (A.P.length > 1 || B.P.length > 1) { const mx = farthestPair(A, B); if (mx.d > 1e-6) add(g, "max", "max distance", mx.d, "mm", lin(mx.a, mx.b)); }
+    if (d.length() > 1e-6) {
+      add(g, "distance", centres ? "distance (centres / points)" : "distance (picked points)", d.length(), "mm", lin(pA, pB));
+      const ax = new THREE.Vector3(pB.x, pA.y, pA.z), axy = new THREE.Vector3(pB.x, pB.y, pA.z);
+      if (Math.abs(d.x) > 1e-6) add(g, "dx", "Δx", Math.abs(d.x), "mm", lin(pA, ax));
+      if (Math.abs(d.y) > 1e-6) add(g, "dy", "Δy", Math.abs(d.y), "mm", lin(ax, axy));
+      if (Math.abs(d.z) > 1e-6) add(g, "dz", "Δz", Math.abs(d.z), "mm", lin(axy, pB));
+    }
+    const par = A.plane && B.plane && Math.abs(A.plane.n.dot(B.plane.n)) > 0.9999;
+    if (par) { const sd = B.plane.p.clone().sub(A.plane.p).dot(A.plane.n); add(g, "plane_gap", "gap between the planes", Math.abs(sd), "mm", lin(pA, pA.clone().addScaledVector(A.plane.n, sd))); }
+    else {
+      if (B.plane) { const sd = pA.clone().sub(B.plane.p).dot(B.plane.n); add(g, "to_plane_b", "A ⟂ to plane of B", Math.abs(sd), "mm", lin(pA.clone().addScaledVector(B.plane.n, -sd), pA)); }
+      if (A.plane) { const sd = pB.clone().sub(A.plane.p).dot(A.plane.n); add(g, "to_plane_a", "B ⟂ to plane of A", Math.abs(sd), "mm", lin(pB.clone().addScaledVector(A.plane.n, -sd), pB)); }
+    }
+    if (A.line && B.line) {
+      if (Math.abs(A.line.d.dot(B.line.d)) > 0.9999) {
+        const f = footOnLine(A.line.p, B.line), ad = A.line.p.distanceTo(f);
+        add(g, "axis_dist", A.line.axis && B.line.axis ? "axis to axis" : "line to line", ad, "mm", lin(A.line.p, f));
+        if (A.r !== undefined && B.r !== undefined && ad > 1e-6) {
+          const u = f.clone().sub(A.line.p).normalize();
+          add(g, "surface_gap", "gap between the surfaces", ad - A.r - B.r, "mm", lin(A.line.p.clone().addScaledVector(u, A.r), f.clone().addScaledVector(u, -B.r)));
+        }
+      } else {
+        const a = A.line, b = B.line, w0 = a.p.clone().sub(b.p), bb = a.d.dot(b.d), dd = a.d.dot(w0), e = b.d.dot(w0), den = 1 - bb * bb;
+        const qa = a.p.clone().addScaledVector(a.d, (bb * e - dd) / den), qb = b.p.clone().addScaledVector(b.d, (e - bb * dd) / den);
+        if (qa.distanceTo(qb) > 1e-6) add(g, "line_min", A.line.axis || B.line.axis ? "axis to axis (closest)" : "line to line (closest)", qa.distanceTo(qb), "mm", lin(qa, qb));
+      }
+    } else {
+      if (B.line) { const f = footOnLine(pA, B.line); if (f.distanceTo(pA) > 1e-6) add(g, "to_axis_b", B.line.axis ? "A to axis of B" : "A to line of B", f.distanceTo(pA), "mm", lin(f, pA)); }
+      if (A.line) { const f = footOnLine(pB, A.line); if (f.distanceTo(pB) > 1e-6) add(g, "to_axis_a", A.line.axis ? "B to axis of A" : "B to line of A", f.distanceTo(pB), "mm", lin(f, pB)); }
+    }
+    const ang = anglePair(A, B);
+    if (ang) { add(g, "angle", "angle", ang[0].th, "°", ang[0]); if (ang[1]) add(g, "supplement", "angle (supplement)", ang[1].th, "°", ang[1]); }
+    single(A, "A"); single(B, "B");
+  } else if (A) single(A, "A");
+  return out;
+}
+function measurePick(h) {
+  const k = featKey(h);
+  if (measA && featKey(measA.h) === k) { measA = measB; measB = null; }          // clicking A again drops it
+  else if (measB && featKey(measB.h) === k) measB = null;                       // and B
+  else if (!measA) measA = featOf(h);
+  else measB = featOf(h);                                                       // 2nd click, or replace B
+  highlight(null); if (measA) highlight(measA.h); if (measB) highlight(measB.h, true);
+  clearMeasPreview();
+  if (!measA) { setInfo("Click a feature (corner, edge or face). Click a second one to measure between them."); return; }
+  setInfo(`A: ${measA.name} · ${measA.part.name}` + (measB ? `\nB: ${measB.name} · ${measB.part.name}` : "\nClick a second feature to measure between them (clicking A again drops it)."));
+  measOpts = measureOptions(measA, measB);
+  showMeasOpts(measOpts);
+  const first = measOpts.find((o) => o.key === "min") || measOpts.find((o) => o.key === "angle") || measOpts[0];
+  if (first) previewMeas(first);
+}
+function clearMeasPreview() { measPrev.forEach((o) => { overlay.remove(o); if (o.geometry !== arrowGeo) o.geometry?.dispose(); if (o.element) o.element.remove(); }); measPrev = []; }
+function previewMeas(o) {
+  clearMeasPreview();
+  const d = dimDraw(o.geom, defaultCallout(o.geom));
+  const el = document.createElement("div"); el.className = "lbl"; el.textContent = valText(o.v, o.unit);
+  const lo = new CSS2DObject(el); lo.position.copy(d.lp); overlay.add(lo);
+  measPrev = [...d.objs, lo];
+  $("measopts").querySelectorAll(".mo").forEach((x) => x.classList.toggle("on", x._opt === o));
+}
+function showMeasOpts(list) {
+  const box = $("measopts"); box.innerHTML = ""; box.style.display = list ? "block" : "none";
+  if (!list) return;
+  if (!list.length) { box.innerHTML = `<div class="h">No measurements for this selection.</div>`; return; }
+  box.innerHTML = `<div class="h">Click a value to show it; Add constraint keeps it.</div>`;
+  let grp = null;
+  for (const o of list) {
+    if (o.group !== grp) { grp = o.group; const g = document.createElement("div"); g.className = "h"; g.style.marginTop = "6px"; g.textContent = grp; box.appendChild(g); }
+    const r = document.createElement("div"); r.className = "mo"; r._opt = o;
+    r.title = `Show ${o.label} in the view and draft it as a constraint`;
+    r.innerHTML = `<span>${escapeHtml(o.label)}</span><span>${valText(o.v, o.unit)}</span>`;
+    r.onclick = () => { previewMeas(o); openConstraint(o); };
     box.appendChild(r);
-  });
+  }
 }
-function openConstraint(m, o) {
-  const ref = (h) => ({ part: h.part.name, file: h.part.file, point: h.point.toArray().map((v) => +v.toFixed(3)), feature: featureDesc(h) });
-  const r3 = (v) => v.toArray().map((x) => +x.toFixed(3));
-  const mid = o.from.clone().add(o.to).multiplyScalar(0.5);
-  const text = `${o.label} = ${fmt(o.v, 3)} ${m.unit}`;
+const serGeom = (g) => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v && v.isVector3 ? r3(v) : typeof v === "number" ? +v.toFixed(4) : v]));
+function openConstraint(o) {
+  const ref = (F) => F && ({ part: F.part.name, file: F.part.file, kind: F.kind, point: r3(F.point), feature: featureDesc(F.h) });
+  const F = measB || measA, text = `${o.label} = ${fmt(o.v, 3)} ${o.unit}`;
+  const c = defaultCallout(o.geom);
   editing = null;
-  draft = { kind: "constraint", file: m.hb.part.file, part: m.hb.part.name, point: r3(mid), feature: `constraint: ${text}`,
-    constraint: { type: o.key, label: o.label, value: +o.v.toFixed(4), unit: m.unit, from: r3(o.from), to: r3(o.to), a: ref(m.ha), b: ref(m.hb) },
-    camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
-  $("notehead").textContent = `Constraint: ${text}  (A: ${m.ha.part.name}, B: ${m.hb.part.name})`;
+  draft = { kind: "constraint", file: F.part.file, part: F.part.name, point: r3(c), feature: `constraint: ${text}`,
+    constraint: { type: o.key, label: o.label, value: +o.v.toFixed(4), unit: o.unit, geom: serGeom(o.geom), a: ref(measA), b: ref(measB) },
+    callout: r3(c), camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
+  $("notehead").textContent = `Constraint: ${text}`;
   $("notetext").placeholder = `Optional note, e.g. "keep this", "at least 18 mm", "±0.2" (Ctrl/Cmd+Enter adds)`;
   $("notesave").textContent = "Add constraint";
   $("noteform").style.display = "block"; $("notetext").value = ""; $("notetext").focus();
@@ -1184,20 +1374,8 @@ function faceNormal(h) {
   if (h.face?.axis) return new THREE.Vector3(...h.face.axis);
   return h.tris ? regionStats(h.part, h.tris).normal : h.normal;
 }
-function angleClick(h) {
-  highlight(h);
-  const n = faceNormal(h), kind = h.kind === "edge" ? (h.edge.normal ? "circle axis" : "edge direction") : h.face?.axis ? "axis" : "normal";
-  if (!pending) { const i0 = marks.length; pending = { h, n, kind, i0, dot: dot(h.point, 0x1c7ed6) }; setInfo(`1: ${kind} ${v3(n)}\nClick a second face or edge.`); return; }
-  dot(h.point, 0x1c7ed6);
-  const ang = (THREE.MathUtils.radToDeg(pending.n.angleTo(n)));
-  const txt = `${fmt(ang)}°`;
-  label(txt, h.point.clone().add(pending.h.point).multiplyScalar(0.5)); line(pending.h.point, h.point);
-  setInfo(`1: ${pending.kind} ${v3(pending.n)}\n2: ${kind} ${v3(n)}`);
-  showMeasOpts({ unit: "°", ha: pending.h, hb: h, objs: marks.slice(pending.i0), opts: [{ key: "angle", label: "angle", v: ang, from: pending.h.point.clone(), to: h.point.clone() },
-    { key: "supplement", label: "supplement", v: 180 - ang, from: pending.h.point.clone(), to: h.point.clone() }] });
-  pending = null;
-}
-$("clearm").onclick = () => { marks.forEach((m) => { overlay.remove(m); if (m.element) m.element.remove(); }); marks.length = 0; pending = null; highlight(null); };
+$("clearm").onclick = () => { marks.forEach((m) => { overlay.remove(m); if (m.element) m.element.remove(); }); marks.length = 0; pending = null;
+  clearMeasPreview(); measA = measB = null; showMeasOpts(null); highlight(null); };
 
 // ---------- notes ----------
 let notes = [], draft = null;
@@ -1261,49 +1439,71 @@ function renderNotes() {
     const o = new CSS2DObject(el); o.position.set(...n.point); o.userData.note = n; overlay.add(o); pins.push(o);
   }
 }
-// constraints: kept measurements, drawn as dimension callouts until their comment is deleted (Clear measures leaves
-// them). Black extension lines run from the measured points out to a dimension line (with arrows) through the
-// label, which you can drag (on the principal plane facing the view most directly). The position is saved in the note.
+// dimensions: one drawer for measurement previews and constraints. geom kinds:
+//   linear {a, b}: extension lines from a and b out to a dimension line (arrows) through the label
+//   angle {o, d1, n, th, r}: bound lines from o, an arc (arrows at both ends) with the label at its middle; dragging sets r
+//   radius {c, p}: line from the centre to the circumference, arrow at p
+//   leader {p}: line from the label to p, arrow at p
+// The drawing is a constraint's until its comment is deleted (Clear measures leaves it); drag its label to move it.
 const conObjs = [], conDraw = new Map();
 const calloutCol = () => (document.documentElement.dataset.theme === "dark" ? 0xe6e6e0 : 0x111111);
 const valText = (v, unit) => `${fmt(v)}${unit === "°" ? "°" : " " + unit}`;
-function conLines(n, c) {           // line objects for constraint n with its label at c
-  const k = n.constraint, a = new THREE.Vector3(...k.from), b = new THREE.Vector3(...k.to), out = [];
-  const mk = (pts, color) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
-    l.renderOrder = 9; overlay.add(l); out.push(l); };          // transparent: drawn after (over) see-through parts
-  const mid = a.clone().add(b).multiplyScalar(0.5), ab = b.clone().sub(a), L = ab.length();
-  if (k.unit === "°" || L < 1e-9) { mk([a, b], 0x0ca678); if (c.distanceTo(mid) > 1e-6) mk([mid, c], calloutCol()); return out; }   // angle: green line between the two features
-  const u = ab.divideScalar(L), w = c.clone().sub(mid), off = w.clone().addScaledVector(u, -w.dot(u));   // offset ⟂ the segment
-  const a2 = a.clone().add(off), b2 = b.clone().add(off);
-  if (off.length() > 1e-6) { mk([a, a2], calloutCol()); mk([b, b2], calloutCol()); }
-  mk([a2, b2], calloutCol());
-  arrowHead(out, a2, u.clone().negate()); arrowHead(out, b2, u);           // arrows at the ends, pointing at the extension lines
-  const t = w.dot(u);                                     // label beyond the ends: extend the dimension line to it
-  if (Math.abs(t) > L / 2) mk([t > 0 ? b2 : a2, c], calloutCol());
-  return out;
-}
-// arrowhead with its tip at p pointing along dir; constraint.arrow_px long on screen (rescaled by scaleDots)
 const arrowGeo = new THREE.ConeGeometry(0.22, 1, 16).translate(0, -0.5, 0);      // unit length, tip at the origin, along +y
-function arrowHead(out, p, dir) {
+function arrowHead(out, p, dir) {    // tip at p pointing along dir; constraint.arrow_px long on screen (rescaled by scaleDots)
   const m = new THREE.Mesh(arrowGeo, new THREE.MeshBasicMaterial({ color: calloutCol(), depthTest: false, transparent: true }));
   m.position.copy(p); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
   m.renderOrder = 10; m.userData.arrowPx = CFG.constraint.arrow_px; overlay.add(m); out.push(m); scaleDots();
 }
+function geomV(g) { const o = { ...g }; for (const k of ["a", "b", "o", "d1", "n", "c", "p"]) if (g[k]) o[k] = V(g[k]); return o; }
+function defaultCallout(g0) {
+  const g = geomV(g0);
+  if (g.kind === "linear") return g.a.clone().add(g.b).multiplyScalar(0.5);
+  if (g.kind === "angle") return g.o.clone().addScaledVector(g.d1.clone().applyAxisAngle(g.n, THREE.MathUtils.degToRad(g.th / 2)), g.r);
+  if (g.kind === "radius") return g.c.clone().add(g.p).multiplyScalar(0.5);
+  return leaderFrom(g.p);
+}
+function dimDraw(g0, c) {            // -> {objs, lp: label position}
+  const g = geomV(g0), out = [], col = calloutCol();
+  const mk = (pts) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col, depthTest: false, transparent: true }));
+    l.renderOrder = 9; overlay.add(l); out.push(l); };          // transparent: drawn after (over) see-through parts
+  let lp = c.clone();
+  if (g.kind === "linear") {
+    const a = g.a, b = g.b, mid = a.clone().add(b).multiplyScalar(0.5), ab = b.clone().sub(a), L = ab.length();
+    if (L < 1e-9) { mk([a, c]); arrowHead(out, a, a.clone().sub(c)); return { objs: out, lp }; }
+    const u = ab.divideScalar(L), w = c.clone().sub(mid), off = w.clone().addScaledVector(u, -w.dot(u));
+    const a2 = a.clone().add(off), b2 = b.clone().add(off);
+    if (off.length() > 1e-6) { mk([a, a2]); mk([b, b2]); }
+    mk([a2, b2]); arrowHead(out, a2, u.clone().negate()); arrowHead(out, b2, u);
+    const t = w.dot(u); if (Math.abs(t) > L / 2) mk([t > 0 ? b2 : a2, c]);
+  } else if (g.kind === "angle") {
+    const o = g.o, d1 = g.d1.clone().normalize(), n = g.n.clone().normalize(), th = THREE.MathUtils.degToRad(g.th);
+    const R = Math.max(1e-6, c.distanceTo(o)), at = (t) => d1.clone().applyAxisAngle(n, t);
+    const pts = []; for (let i = 0; i <= 64; i++) pts.push(o.clone().addScaledVector(at((th * i) / 64), R));
+    mk(pts); mk([o, o.clone().addScaledVector(d1, R * 1.15)]); mk([o, o.clone().addScaledVector(at(th), R * 1.15)]);
+    const tan = (t) => n.clone().cross(at(t));                // direction of increasing t
+    arrowHead(out, pts[0], tan(0).negate()); arrowHead(out, pts[64], tan(th));
+    lp = o.clone().addScaledVector(at(th / 2), R);
+  } else if (g.kind === "radius") {
+    mk([g.c, g.p]); arrowHead(out, g.p, g.p.clone().sub(g.c));
+    const seg = new THREE.Line3(g.c, g.p), q = seg.closestPointToPoint(c, true, new THREE.Vector3());
+    if (q.distanceTo(c) > 1e-6) mk([q, c]);
+  } else {
+    mk([c, g.p]); if (c.distanceTo(g.p) > 1e-6) arrowHead(out, g.p, g.p.clone().sub(c));
+  }
+  return { objs: out, lp };
+}
+const conGeom = (k) => k.geom || { kind: "linear", a: k.from, b: k.to };      // older constraints: just from/to
 function drawConstraints(num) {
   conObjs.forEach((o) => { overlay.remove(o); if (o.geometry !== arrowGeo) o.geometry?.dispose(); if (o.element) o.element.remove(); }); conObjs.length = 0; conDraw.clear();
   for (const n of notes) {
     if (n.kind !== "constraint" || !n.constraint || !files.has(n.file)) continue;
-    const k = n.constraint, a = new THREE.Vector3(...k.from), b = new THREE.Vector3(...k.to);
-    const c = n.callout ? new THREE.Vector3(...n.callout) : a.clone().add(b).multiplyScalar(0.5);
-    for (const q of [a, b]) {
-      const s = new THREE.Mesh(new THREE.SphereGeometry(0.7, 12, 8), new THREE.MeshBasicMaterial({ color: 0x0ca678, depthTest: false }));
-      s.renderOrder = 10; s.position.copy(q); s.userData.dot = true; overlay.add(s); conObjs.push(s);
-    }
+    const k = n.constraint, g = conGeom(k), c = n.callout ? V(n.callout) : defaultCallout(g);
+    const dd = dimDraw(g, c);
     const el = document.createElement("div"); el.className = "lbl con" + (n.id === focusId ? " focus" : "");
     el.textContent = valText(k.value, k.unit);
     el.title = `#${num.get(n.id)} ${n.note}\nDrag: move the callout · click: show its comment · right-click: delete`;
-    const o = new CSS2DObject(el); o.position.copy(c); overlay.add(o); conObjs.push(o);
-    const d = { n, label: o, lines: conLines(n, c) }; conObjs.push(...d.lines); conDraw.set(n.id, d);
+    const o = new CSS2DObject(el); o.position.copy(dd.lp); overlay.add(o); conObjs.push(o, ...dd.objs);
+    const d = { n, g, label: o, lines: dd.objs }; conDraw.set(n.id, d);
     el.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); if (ev.button === 2) return showConCtx(ev.clientX, ev.clientY, n); if (ev.button === 0) startConDrag(ev, d); });
     el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); ev.stopPropagation(); showConCtx(ev.clientX, ev.clientY, n); });
   }
@@ -1322,9 +1522,8 @@ function startConDrag(ev, d) {
     const r = renderer.domElement.getBoundingClientRect();
     rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
     if (!rc.ray.intersectPlane(plane, hit)) return;
-    d.label.position.copy(hit);
     d.lines.forEach((l) => { overlay.remove(l); if (l.geometry !== arrowGeo) l.geometry.dispose(); const k = conObjs.indexOf(l); if (k >= 0) conObjs.splice(k, 1); });
-    d.lines = conLines(d.n, hit); conObjs.push(...d.lines);
+    const dd = dimDraw(d.g, hit); d.lines = dd.objs; conObjs.push(...dd.objs); d.label.position.copy(dd.lp);
   };
   const up = async () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
@@ -1397,8 +1596,8 @@ async function saveComment() {        // returns true if something was saved
     await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
   } else return false;
   const added = draft?.kind === "constraint" && !editing;
-  if (added && measSel) { dropObjs(measSel.objs); setInfo("Constraint added (shown in green). Measure again, or right-click a constraint label to delete it."); }
-  closeComment(); showMeasOpts(null); await loadNotes();
+  if (added) { clearMeasPreview(); $("measopts").querySelectorAll(".mo.on").forEach((x) => x.classList.remove("on")); }   // the constraint replaces the preview
+  closeComment(); await loadNotes();
   return true;
 }
 $("notesave").onclick = () => saveComment();
@@ -1414,12 +1613,11 @@ function confirmInline() {   // second click within 3 s confirms (no browser dia
 // ---------- modes & input ----------
 const HINTS = {
   select: "Shift+click to select several faces / edges / corners. Click a feature: it is highlighted, its details shown, and a comment box opens (type + Save, or ignore it). Double-click a row in Components to zoom to it. H hides, I isolates, A shows all.",
-  measure: "Click two points: A/B xyz, Δ, length, and the minimum plane distance (perpendicular, to a clicked flat face). Shift+click snaps to the feature centre (hole axis, face centre).",
-  angle: "Click two faces: angle between plane normals (or cylinder axes).",
+  measure: "Click a corner, edge or face (A), then optionally a second one (B; more clicks replace B, clicking A again drops it). Every measurement they allow is listed under Selection: click one to draw it, then Add constraint to keep it.",
   note: "Click a feature and type a comment (the box gets focus right away). Claude reads these comments.",
 };
 function setMode(m) {
-  mode = m; pending = null;
+  mode = m; pending = null; measA = measB = null;
   document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
   $("hint").textContent = HINTS[m];
   renderer.domElement.style.cursor = m === "select" ? "default" : "crosshair";
@@ -1501,8 +1699,7 @@ renderer.domElement.addEventListener("pointerup", (e) => {
   const h = pick(e);
   if (mode === "select") return e.shiftKey ? selectAdd(h) : select(h);
   if (!h) return;
-  if (mode === "measure") { highlight(h); return measureClick(h, e.shiftKey); }
-  if (mode === "angle") return angleClick(h);
+  if (mode === "measure") return measurePick(h);
   if (mode === "note") return noteClick(h);
 });
 let hoverReq = null;
@@ -1519,7 +1716,7 @@ renderer.domElement.addEventListener("pointermove", (e) => {
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
   const k = e.key.toLowerCase();
-  if ("1234".includes(k)) setMode(["select", "measure", "angle", "note"][+k - 1]);
+  if ("123".includes(k)) setMode(["select", "measure", "note"][+k - 1]);
   else if (k === "h") $("hide").click();
   else if (k === "i") $("isolate").click();
   else if (k === "a") $("showall").click();
