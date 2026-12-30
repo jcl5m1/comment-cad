@@ -86,6 +86,14 @@
   #busy .bt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
   #busy .bar { height:6px; background:rgba(255,255,255,.2); border-radius:3px; margin-top:6px; overflow:hidden; }
   #busy .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .25s; }
+  #measopts { margin:-4px 12px 8px; display:none; }
+  #measopts .mo { display:flex; justify-content:space-between; gap:8px; padding:3px 8px; margin:2px 0; border:1px solid var(--line2);
+                  border-radius:5px; cursor:pointer; font:12px ui-monospace,Menlo,monospace; }
+  #measopts .mo:hover { border-color:#0ca678; }
+  #measopts .mo.on { background:#0ca678; border-color:#0ca678; color:#fff; }
+  #measopts .h { font-size:11px; color:var(--text2); margin:2px 0; }
+  .lbl.con { background:#0ca678; pointer-events:auto; cursor:pointer; }
+  .lbl.con.focus { outline:2px solid #ff8c42; }
   .lbl { background:rgba(34,34,31,.85); color:#fff; padding:2px 6px; border-radius:4px; font:12px ui-monospace,Menlo,monospace; white-space:nowrap; }
   .pin { background:var(--accent); color:#fff; width:20px; height:20px; border-radius:10px; text-align:center; font:600 11px/20px sans-serif; cursor:pointer; }
   .note { margin:0 12px 6px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; cursor:pointer; }
@@ -231,6 +239,7 @@
     <h2 class="fold" data-fold="selbody" title="Details of the selected feature, measurement or FEA result. Click to fold.">Selection / result</h2>
     <div id="selbody">
     <div class="info" id="info">Nothing selected.</div>
+    <div id="measopts"></div>
     </div>
     <div id="noteform" style="display:none">
       <div class="hint" id="notehead">Comment on this feature</div>
@@ -1044,7 +1053,7 @@ function syncOverlays() {        // drop the face highlight / selection of a hid
   if (selected && gone(selected.part)) { selected = null; setInfo("Nothing selected."); }
   if (draft && !parts.some((p) => p.file === draft.file && p.name === draft.part && p.group.visible)) closeComment();
 }
-function setInfo(t) { $("info").textContent = t; }
+function setInfo(t) { $("info").textContent = t; showMeasOpts(null); }
 
 function selInfo() {                // current selection, attached to comment replies
   const list = multi.length ? multi : selected?.point ? [selected] : [];
@@ -1126,7 +1135,41 @@ function measureClick(h, snap) {
     if (cands.length === 2 && !par) txt += `\n  ${cands.map((c) => `${c[0]} ${fmt(c[1], 3)}`).join(";  ")}\n  faces are ${fmt(THREE.MathUtils.radToDeg(pa.n.angleTo(pb.n)), 2)}° apart`;
   } else txt += `\nmin plane distance  n/a (neither clicked face is planar)`;
   setInfo(txt);
+  // the values you can keep as a constraint: each with the segment that shows it
+  const opts = [{ key: "length", label: "length", v: d.length(), from: a, to: p },
+    { key: "dx", label: "Δx", v: d.x, from: a, to: ax }, { key: "dy", label: "Δy", v: d.y, from: ax, to: axy }, { key: "dz", label: "Δz", v: d.z, from: axy, to: p }];
+  if (pa) { const sd = p.clone().sub(pa.p0).dot(pa.n); opts.push({ key: "plane_a", label: "B → plane of A", v: Math.abs(sd), from: p.clone().addScaledVector(pa.n, -sd), to: p }); }
+  if (pb) { const sd = a.clone().sub(pb.p0).dot(pb.n); opts.push({ key: "plane_b", label: "A → plane of B", v: Math.abs(sd), from: a, to: a.clone().addScaledVector(pb.n, -sd) }); }
+  showMeasOpts({ unit: "mm", ha: pending.h, hb: h, opts: opts.filter((o) => o.key === "length" || o.key.startsWith("plane") || Math.abs(o.v) > 1e-6) });
   pending = null;
+}
+// measurement results you can pick: the picked one becomes a constraint draft in the comment box
+let measSel = null;
+function showMeasOpts(m) {
+  const box = $("measopts"); box.innerHTML = ""; box.style.display = m ? "block" : "none"; measSel = m;
+  if (!m) return;
+  box.innerHTML = `<div class="h">Pick the value to keep as a constraint:</div>`;
+  m.opts.forEach((o) => {
+    const r = document.createElement("div"); r.className = "mo";
+    r.title = `Keep ${o.label} = ${fmt(o.v, 3)} ${m.unit} as a constraint: it is added to the comments (Claude keeps it in later changes) and stays drawn in the view`;
+    r.innerHTML = `<span>${escapeHtml(o.label)}</span><span>${fmt(o.v, 3)} ${m.unit}</span>`;
+    r.onclick = () => { box.querySelectorAll(".mo").forEach((x) => x.classList.toggle("on", x === r)); openConstraint(m, o); };
+    box.appendChild(r);
+  });
+}
+function openConstraint(m, o) {
+  const ref = (h) => ({ part: h.part.name, file: h.part.file, point: h.point.toArray().map((v) => +v.toFixed(3)), feature: featureDesc(h) });
+  const r3 = (v) => v.toArray().map((x) => +x.toFixed(3));
+  const mid = o.from.clone().add(o.to).multiplyScalar(0.5);
+  const text = `${o.label} = ${fmt(o.v, 3)} ${m.unit}`;
+  editing = null;
+  draft = { kind: "constraint", file: m.hb.part.file, part: m.hb.part.name, point: r3(mid), feature: `constraint: ${text}`,
+    constraint: { type: o.key, label: o.label, value: +o.v.toFixed(4), unit: m.unit, from: r3(o.from), to: r3(o.to), a: ref(m.ha), b: ref(m.hb) },
+    camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
+  $("notehead").textContent = `Constraint: ${text}  (A: ${m.ha.part.name}, B: ${m.hb.part.name})`;
+  $("notetext").placeholder = `Optional note, e.g. "keep this", "at least 18 mm", "±0.2" (Ctrl/Cmd+Enter adds)`;
+  $("notesave").textContent = "Add constraint";
+  $("noteform").style.display = "block"; $("notetext").value = ""; $("notetext").focus();
 }
 function faceNormal(h) {
   if (h.kind === "edge") {
@@ -1147,6 +1190,8 @@ function angleClick(h) {
   const txt = `${fmt(ang)}°`;
   label(txt, h.point.clone().add(pending.h.point).multiplyScalar(0.5)); line(pending.h.point, h.point);
   setInfo(`1: ${pending.kind} ${v3(pending.n)}\n2: ${kind} ${v3(n)}\nangle ${fmt(ang, 3)}°  (supplement ${fmt(180 - ang, 3)}°)`);
+  showMeasOpts({ unit: "°", ha: pending.h, hb: h, opts: [{ key: "angle", label: "angle", v: ang, from: pending.h.point.clone(), to: h.point.clone() },
+    { key: "supplement", label: "supplement", v: 180 - ang, from: pending.h.point.clone(), to: h.point.clone() }] });
   pending = null;
 }
 $("clearm").onclick = () => { marks.forEach((m) => { overlay.remove(m); if (m.element) m.element.remove(); }); marks.length = 0; pending = null; highlight(null); };
@@ -1174,7 +1219,8 @@ function renderNotes() {
     const e = document.createElement("div"); e.className = "note" + (!n.point ? " chat" : "") + (n.id === focusId ? " focus" : "");
     const st = n.status === "done" ? '<span class="chip done">done</span>' : '<span class="chip">open</span>';
     const msgs = threadOf(n).map((m) => `<div class="msg ${m.who === "claude" ? "claude" : "you"}"><b>${m.who === "claude" ? "Claude" : "You"}:</b> ${escapeHtml(m.text)}${m.selection?.length ? `<small title="${escapeHtml(m.selection.map((x) => x.feature).join("\n\n"))}">📎 ${m.selection.length} selected</small>` : ""}${m.time ? `<small>${m.time}</small>` : ""}</div>`).join("");
-    const where = n.kind === "chat" ? `💬 message${n.files?.length ? " · viewing " + n.files.map((f) => f.split("/").pop()).join(", ") : ""}`
+    const where = n.kind === "constraint" ? `📏 constraint · ${n.file.split("/").pop()} · A ${escapeHtml(n.constraint.a.part)}, B ${escapeHtml(n.constraint.b.part)}`
+      : n.kind === "chat" ? `💬 message${n.files?.length ? " · viewing " + n.files.map((f) => f.split("/").pop()).join(", ") : ""}`
       : !n.point ? `📄 ${n.file ? "whole design · " + n.file.split("/").pop() : "folder"}`
       : `${n.file.split("/").pop()} · ${escapeHtml(n.part)}${n.feature ? " · " + n.feature.split("\n")[0] : ""}`;
     e.innerHTML = `<b>#${i + 1}</b>${st} ${escapeHtml(n.note)}<small>${where} · ${n.time || ""}</small>${msgs}`;
@@ -1201,7 +1247,8 @@ function renderNotes() {
     box.appendChild(e);
     if (n.point && !files.has(n.file)) { e.style.opacity = 0.55; e.title = "model not loaded"; }
   }
-  for (const n of notes) if (n.point && files.has(n.file)) {
+  drawConstraints(num);
+  for (const n of notes) if (n.point && files.has(n.file) && n.kind !== "constraint") {
     const i = num.get(n.id) - 1;
     const el = document.createElement("div"); el.className = "pin" + (n.id === focusId ? " focus" : ""); el.textContent = i + 1;
     el.title = n.note + " (click: show only this comment; click again: show all)";
@@ -1210,6 +1257,39 @@ function renderNotes() {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); focusNote(n.id); });
     const o = new CSS2DObject(el); o.position.set(...n.point); o.userData.note = n; overlay.add(o); pins.push(o);
   }
+}
+// constraints: kept measurements, drawn until their comment is deleted (Clear measures leaves them)
+const conObjs = [];
+function drawConstraints(num) {
+  conObjs.forEach((o) => { overlay.remove(o); o.geometry?.dispose(); if (o.element) o.element.remove(); }); conObjs.length = 0;
+  for (const n of notes) {
+    if (n.kind !== "constraint" || !n.constraint || !files.has(n.file)) continue;
+    const c = n.constraint, a = new THREE.Vector3(...c.from), b = new THREE.Vector3(...c.to);
+    const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0x0ca678, depthTest: false }));
+    ln.renderOrder = 9; overlay.add(ln); conObjs.push(ln);
+    for (const q of [a, b]) {
+      const s = new THREE.Mesh(new THREE.SphereGeometry(0.7, 12, 8), new THREE.MeshBasicMaterial({ color: 0x0ca678, depthTest: false }));
+      s.renderOrder = 10; s.position.copy(q); s.userData.dot = true; overlay.add(s); conObjs.push(s);
+    }
+    const el = document.createElement("div"); el.className = "lbl con" + (n.id === focusId ? " focus" : "");
+    el.textContent = `#${num.get(n.id)} ${c.label} ${fmt(c.value, 2)}${c.unit === "°" ? "°" : " " + c.unit}`;
+    el.title = `${n.note}\nClick: show its comment · right-click: delete the constraint`;
+    el.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); if (ev.button === 2) showConCtx(ev.clientX, ev.clientY, n); });
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); focusNote(n.id); });
+    el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); ev.stopPropagation(); showConCtx(ev.clientX, ev.clientY, n); });
+    const o = new CSS2DObject(el); o.position.copy(a.clone().add(b).multiplyScalar(0.5)); overlay.add(o); conObjs.push(o);
+  }
+  scaleDots();
+}
+function showConCtx(x, y, n) {
+  const m = $("ctx"); m.innerHTML = "";
+  const hd = document.createElement("div"); hd.className = "head"; hd.textContent = `Constraint: ${n.constraint.label} ${fmt(n.constraint.value, 3)} ${n.constraint.unit}`; m.appendChild(hd);
+  const add = (t, tip, fn) => { const d = document.createElement("div"); d.textContent = t; d.title = tip; d.onclick = () => { hideCtx(); fn(); }; m.appendChild(d); };
+  add("Show its comment", "Show only this constraint's comment in the Comments list", () => focusNote(n.id));
+  add("Delete constraint", "Remove this constraint and its comment", async () => { await fetch("/api/notes?id=" + n.id, { method: "DELETE" }); loadNotes(); });
+  m.style.display = "block";
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px"; m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
 }
 function updatePins() {          // a pin shows only while its part is loaded and visible
   for (const o of pins) {
@@ -1224,6 +1304,7 @@ let editing = null;
 function docTarget() { const ks = [...files.keys()]; return ks.length ? ks[ks.length - 1] : null; }
 function closeComment() {
   const keep = draft?.kind === "doc" ? $("notetext").value : "";
+  $("notesave").textContent = "Save comment";
   editing = null; const f = docTarget();
   draft = { kind: "doc", file: f, part: null, point: null, files: [...files.keys()], camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
   $("notehead").textContent = f ? `Comment on the whole design: ${f.split("/").pop()}` : "Comment on this folder (no design open)";
@@ -1243,7 +1324,7 @@ function openComment(h, focus) {
     selection: multi.length > 1 ? multi.map((m) => ({ part: m.part.name, kind: m.kind || "face", point: m.point.toArray().map((v) => +v.toFixed(3)), feature: featureDesc(m) })) : null, camera: camera.position.toArray().map((v) => +v.toFixed(1)) };
   $("notehead").textContent = (multi.length > 1 ? `Comment on ${multi.length} selected · last: ` : "Comment on: ") + h.part.name + (h.kind === "vertex" ? " · corner" : h.kind === "edge" ? ` · edge #${h.edgeId} ${h.edge.type}`
     : h.face ? ` · face #${h.faceId} ${h.face.type}` : "");
-  $("notetext").placeholder = "Comment on this feature: what should change? (Ctrl/Cmd+Enter saves)";
+  $("notetext").placeholder = "Comment on this feature: what should change? (Ctrl/Cmd+Enter saves)"; $("notesave").textContent = "Save comment";
   $("noteform").style.display = "block"; $("notetext").value = carry; if (focus) $("notetext").focus();
 }
 function noteClick(h) {
@@ -1256,12 +1337,12 @@ async function saveComment() {        // returns true if something was saved
   if (editing) {
     await fetch("/api/notes?id=" + editing.id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note: text || editing.note }) });
   } else if (draft) {
-    if (!text) { $("notetext").focus(); return false; }
-    draft.note = text;
+    if (!text && draft.kind !== "constraint") { $("notetext").focus(); return false; }
+    draft.note = draft.kind === "constraint" ? `Constraint: ${draft.constraint.label} = ${fmt(draft.constraint.value, 3)} ${draft.constraint.unit}${text ? " (" + text + ")" : ""}` : text;
     if (draft.kind === "doc") { draft.file = docTarget(); draft.files = [...files.keys()]; }
     await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
   } else return false;
-  closeComment(); await loadNotes();
+  closeComment(); showMeasOpts(null); await loadNotes();
   return true;
 }
 $("notesave").onclick = () => saveComment();

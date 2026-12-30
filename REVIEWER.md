@@ -22,6 +22,10 @@ Run every command below from the project folder, using the project's Python (for
    - `file`: the design, relative to the note's `root` folder. `part`: the assembly part. `point`, `normal`, `feature`,
      `face`, `edge`: the picked geometry, in model mm. A note with no `point` is about the whole design (or the folder).
      An empty new design is a request to write a new CAD script that exports to that path.
+   - A note with `kind: "constraint"` is a dimension the user wants kept: `constraint` has `type` (length, dx/dy/dz,
+     plane_a/plane_b, angle, supplement), `value`, `unit`, the measured segment `from`/`to`, and the two picked features
+     `a`/`b`. Keep it satisfied in this and every later change (it stays in the notes until the user deletes it). The
+     note text may add a tolerance or a rule ("at least 18 mm"). Reply to confirm, or say why it can't hold.
 4. Find the script that builds that file (search the project for the output name), back it up, make the change, rebuild,
    and check the result: a valid solid, no unintended overlaps, and the script's own report or asserts.
    Post progress with `python SERVER --root ROOT --review log "message"`.
