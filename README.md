@@ -50,7 +50,8 @@ Manage the reviewer with `claude agents`, `claude logs <id>` and `claude stop <i
 - **Measure:** point-to-point distance with x/y/z components, minimum plane distance and angles. Shift snaps to feature
   centres.
 - **Grid:** metric, lines every 10ⁿ mm. Each power of ten fades in as you zoom, is solid when a cell is a tenth of the window
-  width, and drops out once a cell is the whole width (`grid` in `config.json`).
+  width, and drops out once a cell is the whole width (`grid` in `config.json`). A ruler under the view cube shows the current scale:
+  the largest power of ten that fits in 150 px, at its true length with tenth ticks (`scale.max_px`).
 - **Section view:** right-click a flat face. Drag the arrow to move the plane and the disc to move the handle. Cut faces
   are hatched, and the grid follows the plane. Right-click the handle to close it.
 - **Print check:** right-click a flat face › *Set as print bed*. This shows layer lines and highlights overhangs past
